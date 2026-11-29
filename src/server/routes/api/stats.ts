@@ -58,6 +58,7 @@ import {
   getDashboardSummarySnapshot,
 } from "../../services/dashboardSnapshotService.js";
 import { getSiteStatsSnapshot } from "../../services/siteStatsSnapshotService.js";
+import { markSnapshotHttpRead } from "../../services/snapshotCacheService.js";
 import {
   runUsageAggregationProjectionPass,
 } from "../../services/usageAggregationService.js";
@@ -697,6 +698,8 @@ export async function statsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { refresh?: string; view?: string } }>(
     "/api/stats/dashboard",
     async (request, reply) => {
+      markSnapshotHttpRead("dashboard-summary");
+      markSnapshotHttpRead("dashboard-insights");
       const forceRefresh = parseBooleanFlag(request.query.refresh);
       const view = normalizeDashboardView(request.query.view);
       if (view === "summary") {
@@ -2074,6 +2077,7 @@ export async function statsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { days?: string; refresh?: string } }>(
     "/api/stats/site-distribution",
     async (request) => {
+      markSnapshotHttpRead("site-stats");
       const snapshot = await getSiteStatsSnapshot({
         days: request.query.days ? parseInt(request.query.days, 10) : 7,
         forceRefresh: parseBooleanFlag(request.query.refresh),
@@ -2086,6 +2090,7 @@ export async function statsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { days?: string; refresh?: string } }>(
     "/api/stats/site-trend",
     async (request) => {
+      markSnapshotHttpRead("site-stats");
       const snapshot = await getSiteStatsSnapshot({
         days: request.query.days ? parseInt(request.query.days, 10) : 7,
         forceRefresh: parseBooleanFlag(request.query.refresh),

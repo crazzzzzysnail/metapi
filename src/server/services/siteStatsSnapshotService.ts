@@ -8,7 +8,6 @@ import {
 import {
   toRoundedMicroNumber,
 } from "./statsShared.js";
-import { createAdminSnapshotPersistence } from "./adminSnapshotStore.js";
 import {
   runUsageAggregationProjectionPass,
 } from "./usageAggregationService.js";
@@ -168,10 +167,6 @@ export async function getSiteStatsSnapshot(options?: {
     key: JSON.stringify({ days }),
     ttlMs: SITE_STATS_TTL_MS,
     forceRefresh: options?.forceRefresh,
-    persistence: createAdminSnapshotPersistence<SiteStatsSnapshotPayload>({
-      namespace: "site-stats",
-      key: JSON.stringify({ days }),
-    }),
     loader: async () => loadSiteStatsSnapshotPayload(days),
   });
 }

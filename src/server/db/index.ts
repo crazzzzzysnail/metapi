@@ -14,6 +14,7 @@ import { ensureRouteGroupingSchemaCompatibility } from './routeGroupingSchemaCom
 import { ensureProxyFileSchemaCompatibility } from './proxyFileSchemaCompatibility.js';
 import { executeLegacyCompat, executeLegacyCompatSync } from './legacySchemaCompat.js';
 import { config } from '../config.js';
+import { sanitizeQueryError } from './queryErrorSanitizer.js';
 import { ensureRuntimeDatabaseReady } from '../runtimeDatabaseBootstrap.js';
 import { mkdirSync } from 'fs';
 import { tmpdir } from 'os';
@@ -1137,6 +1138,14 @@ function resetSchemaCapabilityCache() {
 }
 
 async function sqliteProxyQuery(sqlText: string, params: unknown[], method: SqlMethod) {
+  try {
+    return await runSqliteProxyQuery(sqlText, params, method);
+  } catch (error) {
+    throw sanitizeQueryError(error);
+  }
+}
+
+async function runSqliteProxyQuery(sqlText: string, params: unknown[], method: SqlMethod) {
   const sqlite = requireSqliteConnection();
   const statement = sqlite.prepare(sqlText);
   if (method === 'run' || method === 'execute') {
@@ -1163,16 +1172,20 @@ async function mysqlProxyQuery(executor: MysqlQueryable, sqlText: string, params
     sql: sqlText,
     rowsAsArray: method === 'all' || method === 'values',
   };
-  const [rows] = await executor.query(queryOptions as mysql.QueryOptions, params as any[]);
+  try {
+    const [rows] = await executor.query(queryOptions as mysql.QueryOptions, params as any[]);
 
-  if (method === 'all' || method === 'values') {
-    return { rows: Array.isArray(rows) ? rows : [] };
-  }
+    if (method === 'all' || method === 'values') {
+      return { rows: Array.isArray(rows) ? rows : [] };
+    }
 
-  if (Array.isArray(rows)) {
-    return { rows };
+    if (Array.isArray(rows)) {
+      return { rows };
+    }
+    return { rows: [rows] };
+  } catch (error) {
+    throw sanitizeQueryError(error);
   }
-  return { rows: [rows] };
 }
 
 type PgQueryable = pg.Pool | pg.PoolClient;
@@ -1182,6 +1195,14 @@ function parseInsertTableName(sqlText: string): string | null {
 }
 
 async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unknown[], method: SqlMethod) {
+  try {
+    return await runPgProxyQuery(executor, sqlText, params, method);
+  } catch (error) {
+    throw sanitizeQueryError(error);
+  }
+}
+
+async function runPgProxyQuery(executor: PgQueryable, sqlText: string, params: unknown[], method: SqlMethod) {
   const trimmedLower = sqlText.trim().toLowerCase();
   const values = params as any[];
 

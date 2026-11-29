@@ -1,17 +1,22 @@
 import { getAccountsSnapshot } from "./accountsOverviewService.js";
+import { collapseStatementText } from "../db/queryErrorSanitizer.js";
 import { deleteExpiredAdminSnapshots } from "./adminSnapshotStore.js";
 import {
   getDashboardInsightsSnapshot,
   getDashboardSummarySnapshot,
 } from "./dashboardSnapshotService.js";
+import { hasRecentSnapshotHttpRead } from "./snapshotCacheService.js";
 import { getSiteStatsSnapshot } from "./siteStatsSnapshotService.js";
 import { runUsageAggregationProjectionPass } from "./usageAggregationService.js";
 
 const ADMIN_SNAPSHOT_WARM_INTERVAL_MS = 20_000;
+/** 超过该窗口无管理端 HTTP 读取的 namespace 跳过预热。 */
+const ADMIN_WARM_READ_WINDOW_MS = 5 * 60_000;
+/** 每 N 个实际执行过的 pass 清理一次过期快照。 */
 const ADMIN_SNAPSHOT_PRUNE_EVERY_PASSES = 6;
 
 type SnapshotWarmTarget = {
-  name: string;
+  namespace: string;
   refresh: () => Promise<unknown>;
 };
 
@@ -21,39 +26,46 @@ let completedWarmPassCount = 0;
 
 const snapshotWarmTargets: SnapshotWarmTarget[] = [
   {
-    name: "dashboard-summary",
+    namespace: "dashboard-summary",
     refresh: () => getDashboardSummarySnapshot({ forceRefresh: true }),
   },
   {
-    name: "accounts-snapshot",
+    namespace: "accounts-snapshot",
     refresh: () => getAccountsSnapshot({ forceRefresh: true }),
   },
   {
-    name: "site-stats",
+    namespace: "site-stats",
     refresh: () => getSiteStatsSnapshot({ days: 7, forceRefresh: true }),
   },
   {
-    name: "dashboard-insights",
+    namespace: "dashboard-insights",
     refresh: () => getDashboardInsightsSnapshot({ forceRefresh: true }),
   },
 ];
 
 async function runAdminSnapshotWarmPass() {
+  const nowMs = Date.now();
+  const dueTargets = snapshotWarmTargets.filter((target) =>
+    hasRecentSnapshotHttpRead(target.namespace, nowMs, ADMIN_WARM_READ_WINDOW_MS),
+  );
+  if (dueTargets.length <= 0) return;
+
   await runUsageAggregationProjectionPass();
   const settled = await Promise.allSettled(
-    snapshotWarmTargets.map(async (target) => {
+    dueTargets.map(async (target) => {
       await target.refresh();
-      return target.name;
+      return target.namespace;
     }),
   );
 
   for (const result of settled) {
     if (result.status === "rejected") {
+      const raw = result.reason instanceof Error
+        ? `${result.reason.name}: ${result.reason.message}`
+        : String(result.reason || "unknown error");
       console.warn(
         `[AdminSnapshotWarm] Failed to refresh snapshot: ${
-          result.reason instanceof Error
-            ? result.reason.message
-            : String(result.reason || "unknown error")
+          collapseStatementText(raw).split("\n", 1)[0].slice(0, 240)
         }`,
       );
     }

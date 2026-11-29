@@ -1,3 +1,5 @@
+import { collapseStatementText } from "../db/queryErrorSanitizer.js";
+
 export type SnapshotCacheStatus =
   | "disabled"
   | "miss"
@@ -70,6 +72,71 @@ function shouldBypassSnapshotCache() {
   return !!process.env.VITEST;
 }
 
+/** 已告警过的 cacheKey → 失败环节；状态跃迁才再播，避免按周期刷屏。 */
+const persistenceFailureStage = new Map<string, string>();
+
+/**
+ * 失败摘要：先摘掉语句正文与绑定值，再按首行归一。
+ * 包装层错误由本处净化（执行器只收得到驱动层那一份）。
+ */
+function summarizePersistenceError(error: unknown): string {
+  const raw = error instanceof Error
+    ? collapseStatementText(`${error.name}: ${error.message}`)
+    : String(error || "unknown error");
+  return raw
+    .split("\n", 1)[0]
+    .replace(/\d+(?:\.\d+)? chars/g, "N chars")
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[.\d]*Z?/g, "<ts>")
+    .slice(0, 200);
+}
+
+function reportPersistenceFailure(cacheKey: string, stage: "read" | "write", error: unknown): void {
+  const summary = summarizePersistenceError(error);
+  const signature = `${stage}|${summary}`;
+  const previous = persistenceFailureStage.get(cacheKey);
+  const suffix = stage === "read" ? "；已回落 loader" : "";
+  console.warn(
+    `[snapshotCache] persistence ${stage} failed for ${cacheKey}: ${summary}${suffix}`
+      + (previous === signature ? "（同类告警已出现，后续不再重复展开）" : ""),
+  );
+  persistenceFailureStage.set(cacheKey, signature);
+}
+
+function reportPersistenceRecovery(cacheKey: string): void {
+  const previous = persistenceFailureStage.get(cacheKey);
+  if (!previous) return;
+  persistenceFailureStage.delete(cacheKey);
+  console.warn(`[snapshotCache] persistence recovered for ${cacheKey}`);
+}
+
+/** 测试用：清空失败状态。 */
+export function __resetPersistenceFailureStateForTests(): void {
+  persistenceFailureStage.clear();
+}
+
+/** 管理端 HTTP 读时刻表：只由路由层登记，预热调度器据此决定是否工作。 */
+const namespaceLastHttpReadAt = new Map<string, number>();
+
+/** 登记一次真实 HTTP 读取。只允许在返回快照的路由 handler 内调用，预热路径不得调用。 */
+export function markSnapshotHttpRead(namespace: string): void {
+  namespaceLastHttpReadAt.set(namespace, Date.now());
+  while (namespaceLastHttpReadAt.size > SNAPSHOT_CACHE_MAX_ENTRIES) {
+    const oldestKey = namespaceLastHttpReadAt.keys().next().value;
+    if (!oldestKey) break;
+    namespaceLastHttpReadAt.delete(oldestKey);
+  }
+}
+
+/** 窗口内是否有过 HTTP 读取。 */
+export function hasRecentSnapshotHttpRead(
+  namespace: string,
+  nowMs: number,
+  windowMs: number,
+): boolean {
+  const last = namespaceLastHttpReadAt.get(namespace);
+  return last != null && nowMs - last <= windowMs;
+}
+
 function buildCacheKey(namespace: string, key: string) {
   return `${namespace}:${key}`;
 }
@@ -105,11 +172,9 @@ async function loadAndStoreSnapshot<T>(
   if (persistence) {
     try {
       await persistence.write(persistedRecord);
+      reportPersistenceRecovery(cacheKey);
     } catch (error) {
-      console.warn(
-        `[snapshotCache] persistence write failed for ${cacheKey}:`,
-        error,
-      );
+      reportPersistenceFailure(cacheKey, "write", error);
     }
   }
   return envelope;
@@ -159,10 +224,7 @@ export async function readSnapshotCache<T>(
         setSnapshotCacheEntry(cacheKey, cached);
       }
     } catch (error) {
-      console.warn(
-        `[snapshotCache] persistence read failed for ${cacheKey}; falling back to loader:`,
-        error,
-      );
+      reportPersistenceFailure(cacheKey, "read", error);
     }
   }
 
@@ -199,7 +261,9 @@ export async function readSnapshotCache<T>(
       void cached.inFlight.catch((error) => {
         console.error(
           `[snapshotCache] background refresh failed for ${cacheKey}:`,
-          error,
+          collapseStatementText(
+            error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+          ).split("\n", 1)[0],
         );
       });
       setSnapshotCacheEntry(cacheKey, cached);
@@ -270,9 +334,13 @@ export async function readSnapshotCache<T>(
 export function clearSnapshotCache(namespace?: string) {
   if (!namespace) {
     snapshotCache.clear();
+    persistenceFailureStage.clear();
     return;
   }
   for (const key of snapshotCache.keys()) {
     if (key.startsWith(`${namespace}:`)) snapshotCache.delete(key);
+  }
+  for (const key of persistenceFailureStage.keys()) {
+    if (key.startsWith(`${namespace}:`)) persistenceFailureStage.delete(key);
   }
 }
