@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import type { FastifyServerOptions } from 'fastify';
 import { normalizePayloadRulesConfig } from './services/payloadRules.js';
+import { redactSensitiveQuery } from './shared/sensitiveQueryRedaction.js';
 
 const DEFAULT_REQUEST_BODY_LIMIT = 20 * 1024 * 1024;
 const DEFAULT_CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
@@ -188,7 +189,23 @@ export function buildFastifyOptions(
   appConfig: ReturnType<typeof buildConfig>,
 ): FastifyServerOptions {
   return {
-    logger: true,
+    logger: {
+      level: 'info',
+      // 字段与 Fastify 默认 req serializer 一致，仅把 url 中的敏感查询参数脱敏。
+      serializers: {
+        req(request) {
+          const acceptVersion = request.headers['accept-version'];
+          return {
+            method: request.method,
+            url: redactSensitiveQuery(request.url),
+            version: typeof acceptVersion === 'string' ? acceptVersion : undefined,
+            host: request.host,
+            remoteAddress: request.ip,
+            remotePort: request.socket ? request.socket.remotePort : undefined,
+          };
+        },
+      },
+    },
     // Only honor forwarded headers from explicitly configured proxies.
     trustProxy: appConfig.trustedProxies.length > 0 ? appConfig.trustedProxies : false,
     bodyLimit: appConfig.requestBodyLimit,
