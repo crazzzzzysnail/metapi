@@ -20,7 +20,6 @@ import {
   toRoundedMicroNumber,
 } from "./statsShared.js";
 import { estimateRewardWithTodayIncomeFallback } from "./todayIncomeRewardService.js";
-import { createAdminSnapshotPersistence } from "./adminSnapshotStore.js";
 import { runUsageAggregationProjectionPass } from "./usageAggregationService.js";
 import { maxExcludedSiteCount, splitMetricBySite, summarizeByCurrency } from "./billing/currencySplit.js";
 import { listSiteCurrencyRates } from "./billing/siteBillingProfileService.js";
@@ -82,16 +81,6 @@ export type DashboardInsightsPayload = {
 const DASHBOARD_SUMMARY_TTL_MS = 12_000;
 const DASHBOARD_INSIGHTS_TTL_MS = 20_000;
 const SITE_AVAILABILITY_BUCKET_COUNT = 24;
-const dashboardSummaryPersistence =
-  createAdminSnapshotPersistence<DashboardSummaryPayload>({
-    namespace: "dashboard-summary",
-    key: "default",
-  });
-const dashboardInsightsPersistence =
-  createAdminSnapshotPersistence<DashboardInsightsPayload>({
-    namespace: "dashboard-insights",
-    key: "default",
-  });
 
 async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
   await runUsageAggregationProjectionPass();
@@ -506,7 +495,6 @@ export async function getDashboardSummarySnapshot(options?: {
     key: "default",
     ttlMs: DASHBOARD_SUMMARY_TTL_MS,
     forceRefresh: options?.forceRefresh,
-    persistence: dashboardSummaryPersistence,
     loader: loadDashboardSummaryPayload,
   });
 }
@@ -519,7 +507,6 @@ export async function getDashboardInsightsSnapshot(options?: {
     key: "default",
     ttlMs: DASHBOARD_INSIGHTS_TTL_MS,
     forceRefresh: options?.forceRefresh,
-    persistence: dashboardInsightsPersistence,
     loader: loadDashboardInsightsPayload,
   });
 }

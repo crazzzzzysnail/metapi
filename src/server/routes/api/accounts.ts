@@ -41,6 +41,7 @@ import {
 } from "../../services/siteProxy.js";
 import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
 import { getAccountsSnapshot } from "../../services/accountsOverviewService.js";
+import { markSnapshotHttpRead } from "../../services/snapshotCacheService.js";
 import {
   type AccountCreatePayload,
   parseAccountBatchPayload,
@@ -555,6 +556,7 @@ export async function accountsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { refresh?: string } }>(
     "/api/accounts",
     async (request, reply) => {
+      markSnapshotHttpRead("accounts-snapshot");
       const snapshot = await getAccountsSnapshot({
         forceRefresh: parseBooleanFlag(request.query.refresh),
       });
