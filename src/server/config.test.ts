@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { buildConfig, buildFastifyOptions } from './config.js';
 
@@ -130,5 +131,33 @@ describe('buildConfig', () => {
     });
     expect(untrusted.json()).toEqual({ ip: '198.51.100.20' });
     await app.close();
+  });
+
+  it('redacts sensitive query parameters from access logs', async () => {
+    const chunks: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        chunks.push(String(chunk));
+        callback();
+      },
+    });
+    const options = buildFastifyOptions(buildConfig({}));
+    const app = Fastify({
+      ...options,
+      logger: { ...(options.logger as object), stream },
+    });
+
+    app.get('/probe', async () => ({ ok: true }));
+    const response = await app.inject({
+      method: 'GET',
+      url: '/probe?key=sk-test-secret&alt=sse',
+    });
+    expect(response.statusCode).toBe(200);
+    await app.close();
+
+    const logs = chunks.join('');
+    expect(logs).not.toContain('sk-test-secret');
+    expect(logs).toContain('key=[已隐藏]');
+    expect(logs).toContain('alt=sse');
   });
 });

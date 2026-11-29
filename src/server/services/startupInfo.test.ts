@@ -6,8 +6,6 @@ describe('startupInfo', () => {
     const endpoints = buildStartupEndpoints({
       port: 4000,
       host: '0.0.0.0',
-      authToken: 'admin-token',
-      proxyToken: 'proxy-token',
     });
 
     expect(endpoints.baseUrl).toBe('http://127.0.0.1:4000');
@@ -16,17 +14,18 @@ describe('startupInfo', () => {
     expect(endpoints.proxyApiExample).toBe('http://127.0.0.1:4000/v1/chat/completions');
   });
 
-  it('renders copy-ready startup summary lines', () => {
+  it('never renders real tokens in startup summary lines', () => {
     const lines = buildStartupSummaryLines({
       port: 4000,
       host: '0.0.0.0',
-      authToken: 'admin-token',
-      proxyToken: 'proxy-token',
     });
 
     expect(lines.some((line) => line.includes('metapi running'))).toBe(true);
     expect(lines.some((line) => line.includes('Dashboard: http://127.0.0.1:4000'))).toBe(true);
     expect(lines.some((line) => line.includes('/api/stats/dashboard'))).toBe(true);
     expect(lines.some((line) => line.includes('/v1/chat/completions'))).toBe(true);
+    expect(lines.some((line) => line.includes('Bearer <AUTH_TOKEN>'))).toBe(true);
+    expect(lines.some((line) => line.includes('Bearer <PROXY_TOKEN>'))).toBe(true);
+    expect(lines.some((line) => line.includes('Tokens hidden'))).toBe(true);
   });
 });

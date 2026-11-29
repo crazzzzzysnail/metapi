@@ -1,8 +1,6 @@
 type StartupSummaryInput = {
   port: number;
   host: string;
-  authToken: string;
-  proxyToken: string;
 };
 
 type StartupEndpoints = {
@@ -32,8 +30,9 @@ export function buildStartupEndpoints(input: StartupSummaryInput): StartupEndpoi
     adminDashboardUrl: baseUrl,
     adminApiExample,
     proxyApiExample,
-    adminApiCurl: `curl '${adminApiExample}' -H 'Authorization: Bearer ${input.authToken}'`,
-    proxyApiCurl: `curl '${proxyApiExample}' -H 'Authorization: Bearer ${input.proxyToken}' -H 'Content-Type: application/json' -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}]}'`,
+    // 令牌不进入日志：只给占位，真实值从环境变量或设置页获取。
+    adminApiCurl: `curl '${adminApiExample}' -H 'Authorization: Bearer <AUTH_TOKEN>'`,
+    proxyApiCurl: `curl '${proxyApiExample}' -H 'Authorization: Bearer <PROXY_TOKEN>' -H 'Content-Type: application/json' -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}]}'`,
   };
 }
 
@@ -47,5 +46,6 @@ export function buildStartupSummaryLines(input: StartupSummaryInput): string[] {
     `Proxy API: ${endpoints.proxyApiExample}`,
     `Admin curl: ${endpoints.adminApiCurl}`,
     `Proxy curl: ${endpoints.proxyApiCurl}`,
+    'Tokens hidden; use AUTH_TOKEN / PROXY_TOKEN from env or the settings page.',
   ];
 }
