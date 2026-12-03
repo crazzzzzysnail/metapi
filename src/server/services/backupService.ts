@@ -4,6 +4,7 @@ import cron from 'node-cron';
 import { db, schema, getCurrentSqliteFilePath } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { upsertSetting } from '../db/upsertSetting.js';
+import { isSchedulerRoleAllowed } from './leaderElection.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
 import { getQuotaScale, quotaToUsd } from './billing/quotaScale.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -1290,7 +1291,7 @@ async function fetchBackupWebdav(url: string, init: RequestInit): Promise<Respon
   }
 }
 
-function stopBackupWebdavScheduler() {
+export function stopBackupWebdavScheduler() {
   backupWebdavTask?.stop();
   backupWebdavTask = null;
 }
@@ -2195,6 +2196,8 @@ export async function importBackupFromWebdav() {
 
 export async function reloadBackupWebdavScheduler() {
   stopBackupWebdavScheduler();
+  // 非 leader 不装载本机备份调度。
+  if (!isSchedulerRoleAllowed()) return;
   const config = await loadBackupWebdavConfig();
   if (!config.enabled || !config.autoSyncEnabled) return;
 

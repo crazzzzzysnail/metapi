@@ -10,6 +10,7 @@ const dispatchRuntimeRequestMock = vi.fn();
 const resolveChannelProxyUrlMock = vi.fn();
 const withSiteRecordProxyRequestInitMock = vi.fn();
 const rebuildRoutesOnlyMock = vi.fn();
+const schedulerRoleAllowedMock = vi.hoisted(() => vi.fn(() => true));
 
 vi.mock('./upstreamEndpointRuntime.js', () => ({
   resolveUpstreamEndpointCandidates: (...args: unknown[]) => resolveUpstreamEndpointCandidatesMock(...args),
@@ -29,6 +30,10 @@ vi.mock('./routeRefreshWorkflow.js', () => ({
   rebuildRoutesOnly: (...args: unknown[]) => rebuildRoutesOnlyMock(...args),
 }));
 
+vi.mock('./leaderElection.js', () => ({
+  isSchedulerRoleAllowed: () => schedulerRoleAllowedMock(),
+}));
+
 type DbModule = typeof import('../db/index.js');
 type ProbeModule = typeof import('./modelAvailabilityProbeService.js');
 
@@ -37,6 +42,8 @@ describe('modelAvailabilityProbeService', () => {
   let schema: DbModule['schema'];
   let executeModelAvailabilityProbe: ProbeModule['executeModelAvailabilityProbe'];
   let resetProbeExecutionState: ProbeModule['__resetModelAvailabilityProbeExecutionStateForTests'];
+  let config: typeof import('../config.js')['config'];
+  let originalProbeEnabled = false;
   let dataDir = '';
   let originalDataDir: string | undefined;
 
@@ -47,12 +54,15 @@ describe('modelAvailabilityProbeService', () => {
 
     await import('../db/migrate.js');
     const dbModule = await import('../db/index.js');
+    const configModule = await import('../config.js');
     const probeModule = await import('./modelAvailabilityProbeService.js');
 
     db = dbModule.db;
     schema = dbModule.schema;
     executeModelAvailabilityProbe = probeModule.executeModelAvailabilityProbe;
     resetProbeExecutionState = probeModule.__resetModelAvailabilityProbeExecutionStateForTests;
+    config = configModule.config;
+    originalProbeEnabled = config.modelAvailabilityProbeEnabled;
   });
 
   beforeEach(async () => {
@@ -64,6 +74,8 @@ describe('modelAvailabilityProbeService', () => {
     rebuildRoutesOnlyMock.mockReset();
     rebuildRoutesOnlyMock.mockResolvedValue(undefined);
     resetProbeExecutionState();
+    schedulerRoleAllowedMock.mockReturnValue(true);
+    config.modelAvailabilityProbeEnabled = originalProbeEnabled;
 
     resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
     buildUpstreamEndpointRequestMock.mockImplementation((input: { modelName?: string; endpoint?: string }) => ({
@@ -126,11 +138,25 @@ describe('modelAvailabilityProbeService', () => {
   });
 
   afterAll(() => {
+    config.modelAvailabilityProbeEnabled = originalProbeEnabled;
     if (originalDataDir === undefined) {
       delete process.env.DATA_DIR;
     } else {
       process.env.DATA_DIR = originalDataDir;
     }
+  });
+
+  it('follower never creates a model probe interval', async () => {
+    const probeModule = await import('./modelAvailabilityProbeService.js');
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    schedulerRoleAllowedMock.mockReturnValue(false);
+    config.modelAvailabilityProbeEnabled = true;
+
+    const result = probeModule.startModelAvailabilityProbeScheduler();
+
+    expect(result).toMatchObject({ enabled: false, intervalMs: 0 });
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    setIntervalSpy.mockRestore();
   });
 
   it('marks supported rows true and unsupported rows false after probing', async () => {

@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import { cleanupUsageLogs, getLogCleanupCutoffUtc } from './logCleanupService.js';
+import { isSchedulerRoleAllowed } from './leaderElection.js';
 
 let retentionTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -37,7 +38,7 @@ export async function cleanupExpiredProxyLogs(nowMs = Date.now()): Promise<{
 }
 
 export function startProxyLogRetentionService(): void {
-  if (retentionTimer) return;
+  if (retentionTimer || !isSchedulerRoleAllowed()) return;
 
   const intervalMinutes = Math.max(1, Math.trunc(config.proxyLogRetentionPruneIntervalMinutes));
   const intervalMs = intervalMinutes * 60 * 1000;
