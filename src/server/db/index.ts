@@ -14,6 +14,7 @@ import { ensureRouteGroupingSchemaCompatibility } from './routeGroupingSchemaCom
 import { ensureProxyFileSchemaCompatibility } from './proxyFileSchemaCompatibility.js';
 import { executeLegacyCompat, executeLegacyCompatSync } from './legacySchemaCompat.js';
 import { config } from '../config.js';
+import { resolveDbSsl, stripMysqlSslParams } from './sslOptions.js';
 import { sanitizeQueryError } from './queryErrorSanitizer.js';
 import { ensureRuntimeDatabaseReady } from '../runtimeDatabaseBootstrap.js';
 import { mkdirSync } from 'fs';
@@ -62,11 +63,12 @@ function buildMysqlPoolOptions(
   sslEnabled = config.dbSsl,
 ): mysql.PoolOptions {
   const poolOptions: mysql.PoolOptions = {
-    uri: connectionString,
+    uri: stripMysqlSslParams(connectionString),
     jsonStrings: true,
   };
-  if (sslEnabled) {
-    poolOptions.ssl = { rejectUnauthorized: false };
+  const ssl = resolveDbSsl('mysql', connectionString, sslEnabled);
+  if (ssl.ssl !== undefined) {
+    poolOptions.ssl = ssl.ssl;
   }
   return poolOptions;
 }
@@ -76,8 +78,9 @@ function buildPostgresPoolOptions(
   sslEnabled = config.dbSsl,
 ): pg.PoolConfig {
   const poolOptions: pg.PoolConfig = { connectionString };
-  if (sslEnabled) {
-    poolOptions.ssl = { rejectUnauthorized: false };
+  const ssl = resolveDbSsl('postgres', connectionString, sslEnabled);
+  if (ssl.ssl !== undefined) {
+    poolOptions.ssl = ssl.ssl;
   }
   return poolOptions;
 }

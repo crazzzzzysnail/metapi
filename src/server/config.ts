@@ -128,8 +128,14 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     dbType: parseDbType(env.DB_TYPE),
     dbUrl: (env.DB_URL || '').trim(),
     dbSsl: parseBoolean(env.DB_SSL, false),
-    // 主备选锁模式：auto=按方言抢会话锁；off=不选主，每台都跑调度器。
-    leaderLockMode: ((env.LEADER_LOCK_MODE || 'auto').trim().toLowerCase() === 'off') ? ('off' as const) : ('auto' as const),
+    // 主备选锁模式：auto=按方言抢会话锁（端点不自证互斥时仅告警）；
+    // strict=同 auto，但端点不自证互斥时让出 leader、不跑调度器；off=不选主，每台都跑调度器。
+    leaderLockMode: (() => {
+      const raw = (env.LEADER_LOCK_MODE || 'auto').trim().toLowerCase();
+      if (raw === 'off') return 'off' as const;
+      if (raw === 'strict') return 'strict' as const;
+      return 'auto' as const;
+    })(),
     // 备站周期重载路由健康态的间隔秒数。
     standbyHealthReloadSec: Math.max(10, Math.trunc(parseNumber(env.STANDBY_HEALTH_RELOAD_SEC, 45))),
     requestBodyLimit: DEFAULT_REQUEST_BODY_LIMIT,

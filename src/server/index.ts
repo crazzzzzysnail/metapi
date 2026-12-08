@@ -80,7 +80,7 @@ import {
   parseSettingFromMap,
 } from './runtimeSettingsHydration.js';
 import { normalizeLogCleanupRetentionDays } from './shared/logCleanupRetentionDays.js';
-import { startLeaderElection, stopLeaderElection, isLeader } from './services/leaderElection.js';
+import { startLeaderElection, stopLeaderElection, isLeader, getSessionLockReliability } from './services/leaderElection.js';
 import { reloadSiteRuntimeHealthFromSettings } from './services/tokenRouter.js';
 import {
   db,
@@ -314,7 +314,7 @@ app.get('/healthz', async (_request, reply) => {
   } catch {
     return reply.code(503).send({ ok: false });
   }
-  return { ok: true, leader: isLeader() };
+  return { ok: true, leader: isLeader(), lock: getSessionLockReliability() };
 });
 
 try {
