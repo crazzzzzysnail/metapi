@@ -169,6 +169,13 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     modelAvailabilityProbeIntervalMs: Math.max(60_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_INTERVAL_MS, 30 * 60 * 1000))),
     modelAvailabilityProbeTimeoutMs: Math.max(3_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_TIMEOUT_MS, 15_000))),
     modelAvailabilityProbeConcurrency: Math.max(1, Math.min(16, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_CONCURRENCY, 1)))),
+    // perf 预热空闲流量优化：读者门控 / null 站探测退避 / detail 每站裁剪 / 懒补拉每站并发帽。
+    perfWarmIdleGateEnabled: parseBoolean(env.PERF_WARM_IDLE_GATE_ENABLED, true),
+    perfWarmReadWindowSec: Math.max(10, Math.trunc(parseNumber(env.PERF_WARM_READ_WINDOW_SEC, 300))),
+    perfProbeBackoffSec: Math.max(0, Math.trunc(parseNumber(env.PERF_PROBE_BACKOFF_SEC, 1800))),
+    perfWarmMaxDetailPerSite: Math.max(0, Math.trunc(parseNumber(env.PERF_WARM_MAX_DETAIL_PER_SITE, 20))),
+    perfWarmUsageWindowDays: Math.max(1, Math.trunc(parseNumber(env.PERF_WARM_USAGE_WINDOW_DAYS, 7))),
+    perfWarmLazyPerSite: Math.max(1, Math.trunc(parseNumber(env.PERF_WARM_LAZY_WARM_PER_SITE, 2))),
     proxyLogRetentionDays: Math.max(0, Math.trunc(parseNumber(env.PROXY_LOG_RETENTION_DAYS, 30))),
     proxyLogRetentionPruneIntervalMinutes: Math.max(1, Math.trunc(parseNumber(env.PROXY_LOG_RETENTION_PRUNE_INTERVAL_MINUTES, 30))),
     proxyFileRetentionDays: Math.max(0, Math.trunc(parseNumber(env.PROXY_FILE_RETENTION_DAYS, 30))),

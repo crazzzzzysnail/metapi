@@ -29,7 +29,13 @@ import { isAutoGroupName } from '../../services/billing/groupNames.js';
 import { resolveBillingGroup } from '../../services/billing/billingGroupResolution.js';
 // S4-1：通道行的分组级公示快照。只读预热缓存（perfMetricsCache 纯层，不经被工厂 mock 的
 // modelPricingService，链接期安全）；渲染路径零上游请求（判据 5）。
-import { getCachedPerfDetail } from '../../services/perfMetricsCache.js';
+// 读者门控：markPerfHttpRead 登记真实读取，requestPerfWarmWake 视情况唤醒（依赖倒置，不动 warmService 链）。
+import {
+  getCachedPerfDetail,
+  markPerfHttpRead,
+  PERF_READ_NAMESPACE_CHANNEL_PERF,
+  requestPerfWarmWake,
+} from '../../services/perfMetricsCache.js';
 import { buildGroupPerfSnapshot } from '../../services/perfMetricsSnapshot.js';
 import type { PerfSnapshot } from '../../../shared/perfMetricsValue.js';
 import {
@@ -1248,6 +1254,8 @@ export async function tokensRoutes(app: FastifyInstance) {
     if (!route) {
       return reply.code(404).send({ success: false, message: '路由不存在' });
     }
+    markPerfHttpRead(PERF_READ_NAMESPACE_CHANNEL_PERF);
+    requestPerfWarmWake();
     const channelsByRoute = await fetchChannelsForRouteRows([route]);
     return channelsByRoute.get(routeId) || [];
   });
@@ -1350,6 +1358,8 @@ export async function tokensRoutes(app: FastifyInstance) {
       sendTokenRouteRateLimit(reply, error);
       return;
     }
+    markPerfHttpRead(PERF_READ_NAMESPACE_CHANNEL_PERF);
+    requestPerfWarmWake();
     const routes = await listRoutesWithSources();
     if (routes.length === 0) return [];
 
