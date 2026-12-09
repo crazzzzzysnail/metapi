@@ -180,6 +180,12 @@ const summaryCache = new Map<string, CachedPerfSummary>();
 const detailCache = new Map<string, CachedPerfDetail>();
 /** 每键最近一次失败时刻（60s 退避用）。 */
 const failureAt = new Map<string, number>();
+/** 最近一次成功写入缓存的时刻（首访唤醒判"是否已有新鲜数据"用）。 */
+let lastStoreAt = 0;
+/** 管理端 HTTP 读时刻表：只由路由层登记，预热调度器据此决定是否工作。 */
+const namespaceLastReadAt = new Map<string, number>();
+/** null 能力站的探测退避到期时刻；仅覆盖 null，不覆盖 cred_invalid。 */
+const probeBackoffUntil = new Map<number, number>();
 
 function taskCacheKey(kind: 'summary' | 'detail', siteId: number, model: string | null, hours: number): string {
   return kind === 'summary'
@@ -205,6 +211,7 @@ export function storePerfSummary(
     };
   });
   summaryCache.set(perfSummaryCacheKey(siteId, hours), { models: slim, hasWindow, capturedAt });
+  lastStoreAt = capturedAt;
 }
 
 export function storePerfDetail(
@@ -215,6 +222,7 @@ export function storePerfDetail(
   capturedAt: number,
 ): void {
   detailCache.set(perfDetailCacheKey(siteId, model, hours), { data, capturedAt });
+  lastStoreAt = capturedAt;
 }
 
 /** 读缓存位的 (capturedAt, lastFailureAt)，调度器据此决定要不要重拉。 */
@@ -253,4 +261,141 @@ export function __resetPerfMetricsCacheForTests(): void {
   summaryCache.clear();
   detailCache.clear();
   failureAt.clear();
+  namespaceLastReadAt.clear();
+  probeBackoffUntil.clear();
+  lastStoreAt = 0;
+}
+
+/* ------------------------------------------------------------------ *
+ * 读者门控与探测退避（空闲流量优化 A/B）
+ * ------------------------------------------------------------------ */
+
+/** 读登记上限：命名空间数量固定为少量常量，越界按最旧淘汰。 */
+const PERF_READ_NAMESPACE_MAX = 16;
+
+/** 读者门控命名空间（路由登记与调度器判定共用的唯一字面量来源）。 */
+export const PERF_READ_NAMESPACE_MODELS_MARKETPLACE = 'models-marketplace';
+export const PERF_READ_NAMESPACE_CHANNEL_PERF = 'channel-perf';
+
+/** 登记一次真实 HTTP 读取。只允许在返回 perf 数据的路由 handler 内调用，预热路径不得调用。 */
+export function markPerfHttpRead(namespace: string, nowMs = Date.now()): void {
+  const key = String(namespace || '').trim();
+  if (!key) return;
+  namespaceLastReadAt.set(key, nowMs);
+  while (namespaceLastReadAt.size > PERF_READ_NAMESPACE_MAX) {
+    const oldestKey = namespaceLastReadAt.keys().next().value;
+    if (oldestKey === undefined) break;
+    namespaceLastReadAt.delete(oldestKey);
+  }
+}
+
+/** 读窗内是否有过该命名空间的 HTTP 读取。 */
+export function hasRecentPerfHttpRead(
+  namespace: string,
+  nowMs: number,
+  windowMs: number,
+): boolean {
+  const last = namespaceLastReadAt.get(String(namespace || '').trim());
+  return last != null && nowMs - last <= windowMs;
+}
+
+/** 是否已有新鲜缓存（决定首访是否需要立即唤醒一轮预热）。 */
+export function hasAnyFreshPerfCache(nowMs = Date.now()): boolean {
+  return lastStoreAt > 0 && nowMs - lastStoreAt < PERF_DATA_TTL_MS;
+}
+
+/**
+ * 唤醒回调登记（依赖倒置）：唤醒需要 warmService 的 runPerfWarmSweep，
+ * 而 tokens.ts 等只读方不得静态依赖 warmService（其 modelPricingService 链会被测试工厂 mock 破坏）。
+ * warmService 模块初始化时注入本回调；未注入（单测只引纯层）时唤醒为 no-op。
+ */
+let warmWakeHandler: (() => void) | null = null;
+
+export function setPerfWarmWakeHandler(handler: (() => void) | null): void {
+  warmWakeHandler = handler;
+}
+
+/** 请求一次立即唤醒（去重/角色/新鲜度判定由注册方负责）。 */
+export function requestPerfWarmWake(): void {
+  warmWakeHandler?.();
+}
+
+/** 登记 null 站探测退避：窗口内跳过重探。 */
+export function markPerfProbeBackoff(siteId: number, nowMs: number, backoffMs: number): void {
+  if (!(backoffMs > 0)) return;
+  probeBackoffUntil.set(siteId, nowMs + backoffMs);
+}
+
+/** 是否仍在探测退避窗口内。 */
+export function inPerfProbeBackoff(siteId: number, nowMs: number): boolean {
+  const until = probeBackoffUntil.get(siteId);
+  if (until == null) return false;
+  if (nowMs < until) return true;
+  probeBackoffUntil.delete(siteId);
+  return false;
+}
+
+/** 拿到明确分类后清除退避。 */
+export function clearPerfProbeBackoff(siteId: number): void {
+  probeBackoffUntil.delete(siteId);
+}
+
+/* ------------------------------------------------------------------ *
+ * detail 热集裁剪（空闲流量优化 C）
+ * ------------------------------------------------------------------ */
+
+/** rankKey / tieBreakKey 的键形态：`${siteId}:${modelLower}`。 */
+export function perfRankKey(siteId: number, model: string): string {
+  return `${siteId}:${String(model || '').trim().toLowerCase()}`;
+}
+
+/**
+ * 每站 detail 任务按 rankKey 降序封顶，summary 任务原样透传（顺序保持）。
+ * - maxPerSite<=0 → 不裁剪。
+ * - 以「模型」为单位裁：同一 (site,model) 的双窗任务同进同出，避免只热 24h 不热 1h 的半截徽章。
+ * - 排序在函数内完成，不依赖入参顺序；同 rankKey 值先按 tieBreakKey 降序、再按模型名升序定序。
+ * - rankKey 缺项按 0 处理（无用量记录时自动退化为通道条数序）。
+ */
+export function capDetailTasksPerSite(
+  tasks: PerfWarmTask[],
+  rankKey: Map<string, number>,
+  tieBreakKey: Map<string, number> | undefined,
+  maxPerSite: number,
+): PerfWarmTask[] {
+  const cap = Math.trunc(maxPerSite || 0);
+  if (cap <= 0) return tasks;
+
+  // 每个站取「去重后的模型集合」，按用量排序，保留前 cap 个模型的键。
+  const modelsBySite = new Map<number, Set<string>>();
+  for (const task of tasks) {
+    if (task.kind !== 'detail') continue;
+    const model = String(task.model || '').trim().toLowerCase();
+    if (!model) continue;
+    const set = modelsBySite.get(task.siteId) || new Set<string>();
+    set.add(model);
+    modelsBySite.set(task.siteId, set);
+  }
+
+  const allowed = new Set<string>(); // `${siteId}:${modelLower}`
+  for (const [siteId, modelSet] of modelsBySite) {
+    const ordered = [...modelSet].sort((left, right) => {
+      const leftRankKey = perfRankKey(siteId, left);
+      const rightRankKey = perfRankKey(siteId, right);
+      const rankDiff = (rankKey.get(rightRankKey) ?? 0) - (rankKey.get(leftRankKey) ?? 0);
+      if (rankDiff !== 0) return rankDiff;
+      const tieDiff = (tieBreakKey?.get(rightRankKey) ?? 0) - (tieBreakKey?.get(leftRankKey) ?? 0);
+      if (tieDiff !== 0) return tieDiff;
+      return left.localeCompare(right);
+    });
+    for (const model of ordered.slice(0, cap)) {
+      allowed.add(perfRankKey(siteId, model));
+    }
+  }
+
+  return tasks.filter((task) => {
+    if (task.kind !== 'detail') return true; // summary 不裁
+    const model = String(task.model || '').trim().toLowerCase();
+    if (!model) return true;
+    return allowed.has(perfRankKey(task.siteId, model));
+  });
 }

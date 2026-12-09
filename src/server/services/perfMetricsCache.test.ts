@@ -1,16 +1,29 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, beforeEach } from 'vitest';
 import {
   PERF_DATA_TTL_MS,
   PERF_FAILURE_BACKOFF_MS,
   PERF_HOURS,
   PERF_STALE_MAX_AGE_MS,
+  __resetPerfMetricsCacheForTests,
+  capDetailTasksPerSite,
   classifyPerfCacheAge,
+  clearPerfProbeBackoff,
   computePerfHotSet,
+  hasAnyFreshPerfCache,
+  hasRecentPerfHttpRead,
+  inPerfProbeBackoff,
+  markPerfHttpRead,
+  markPerfProbeBackoff,
   perfDetailCacheKey,
+  perfRankKey,
   perfSummaryCacheKey,
   pickPerfGroupEntry,
   pickPerfModelEntry,
+  requestPerfWarmWake,
+  setPerfWarmWakeHandler,
   shouldWarmTask,
+  storePerfDetail,
+  type PerfWarmTask,
 } from './perfMetricsCache.js';
 
 /**
@@ -135,5 +148,161 @@ describe('pickPerfModelEntry / pickPerfGroupEntry（结构性选取，不做数�
     expect(pickPerfGroupEntry({ }, 'x')).toBeNull();
     expect(pickPerfGroupEntry({ groups: 'notarray' }, 'x')).toBeNull();
     expect(pickPerfGroupEntry({ groups: [{ group: 'a' }] }, '  ')).toBeNull();
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * 空闲流量优化 A/B/C 的纯层单测
+ * ------------------------------------------------------------------ */
+
+beforeEach(() => {
+  __resetPerfMetricsCacheForTests();
+  setPerfWarmWakeHandler(null);
+});
+
+describe('capDetailTasksPerSite（切片 C：每站 detail 封顶）', () => {
+  const buildTasks = (siteModels: Record<number, string[]>): PerfWarmTask[] => {
+    const tasks: PerfWarmTask[] = [];
+    for (const [siteIdRaw, models] of Object.entries(siteModels)) {
+      const siteId = Number(siteIdRaw);
+      for (const hours of PERF_HOURS) {
+        tasks.push({ kind: 'summary', siteId, model: null, hours });
+      }
+      for (const model of models) {
+        for (const hours of PERF_HOURS) {
+          tasks.push({ kind: 'detail', siteId, model, hours });
+        }
+      }
+    }
+    return tasks;
+  };
+  const detailModelsOf = (tasks: PerfWarmTask[], siteId: number): string[] =>
+    [...new Set(tasks.filter((t) => t.kind === 'detail' && t.siteId === siteId).map((t) => t.model as string))];
+
+  it('K<=0 → 不裁剪（原样返回）', () => {
+    const tasks = buildTasks({ 1: ['a', 'b', 'c'] });
+    expect(capDetailTasksPerSite(tasks, new Map(), undefined, 0)).toBe(tasks);
+    expect(capDetailTasksPerSite(tasks, new Map(), undefined, -1)).toBe(tasks);
+  });
+
+  it('每站独立封顶，summary 不受影响', () => {
+    const tasks = buildTasks({ 1: ['a', 'b', 'c'], 2: ['x', 'y'] });
+    const capped = capDetailTasksPerSite(tasks, new Map(), undefined, 2);
+    expect(detailModelsOf(capped, 1)).toHaveLength(2);
+    expect(detailModelsOf(capped, 2)).toHaveLength(2); // 只有 2 个模型 < K 的部分全留
+    expect(capped.filter((t) => t.kind === 'summary')).toHaveLength(4);
+  });
+
+  it('某站模型数 < K → 全留', () => {
+    const tasks = buildTasks({ 1: ['a', 'b'] });
+    const capped = capDetailTasksPerSite(tasks, new Map(), undefined, 20);
+    expect(detailModelsOf(capped, 1)).toEqual(['a', 'b']);
+    expect(capped).toHaveLength(tasks.length);
+  });
+
+  it('按用量降序保留；同量按 tieBreak 通道数降序', () => {
+    const tasks = buildTasks({ 7: ['hot', 'warm', 'cold', 'idle'] });
+    const rank = new Map([
+      [perfRankKey(7, 'hot'), 100],
+      [perfRankKey(7, 'warm'), 50],
+      [perfRankKey(7, 'cold'), 50], // 与 warm 同量
+      // idle 无键 = 0
+    ]);
+    const tie = new Map([[perfRankKey(7, 'cold'), 5]]); // cold 通道数更多
+    const capped = capDetailTasksPerSite(tasks, rank, tie, 2);
+    expect(detailModelsOf(capped, 7)).toEqual(['hot', 'cold']);
+  });
+
+  it('rankKey 全空（低流量部署主路径）→ 退化为通道数→名字序', () => {
+    const tasks = buildTasks({ 3: ['zeta', 'alpha', 'mid'] });
+    const tie = new Map([
+      [perfRankKey(3, 'mid'), 2],
+      [perfRankKey(3, 'zeta'), 1],
+      [perfRankKey(3, 'alpha'), 1],
+    ]);
+    const capped = capDetailTasksPerSite(tasks, new Map(), tie, 2);
+    // 保留集合 = {mid(通道数最多), alpha(zeta/alpha 同通道数按名字升序取 alpha)}；返回顺序保持输入序。
+    expect(detailModelsOf(capped, 3).slice().sort()).toEqual(['alpha', 'mid']);
+  });
+
+  it('双窗同进同出：保留模型的 24h/1h 两条都在，裁掉的都不在', () => {
+    const tasks = buildTasks({ 5: ['a', 'b'] });
+    const capped = capDetailTasksPerSite(tasks, new Map([[perfRankKey(5, 'a'), 1]]), undefined, 1);
+    const keptA = capped.filter((t) => t.kind === 'detail' && t.model === 'a');
+    const keptB = capped.filter((t) => t.kind === 'detail' && t.model === 'b');
+    expect(keptA).toHaveLength(PERF_HOURS.length);
+    expect(keptB).toHaveLength(0);
+  });
+
+  it('输入顺序无关（可重放）：乱序任务产出同一保留集合', () => {
+    const tasks = buildTasks({ 9: ['m1', 'm2', 'm3', 'm4'] });
+    const shuffled = [...tasks].reverse();
+    const rank = new Map([
+      [perfRankKey(9, 'm1'), 4],
+      [perfRankKey(9, 'm2'), 3],
+      [perfRankKey(9, 'm3'), 2],
+      [perfRankKey(9, 'm4'), 1],
+    ]);
+    const a = capDetailTasksPerSite(tasks, rank, undefined, 2);
+    const b = capDetailTasksPerSite(shuffled, rank, undefined, 2);
+    expect(detailModelsOf(a, 9).sort()).toEqual(detailModelsOf(b, 9).sort());
+    expect(new Set(detailModelsOf(a, 9))).toEqual(new Set(['m1', 'm2']));
+  });
+});
+
+describe('读者门控（切片 A：读窗登记）', () => {
+  const now = 2_000_000_000_000;
+  it('未登记 → 假；登记后窗内真、超窗假', () => {
+    expect(hasRecentPerfHttpRead('models-marketplace', now, 300_000)).toBe(false);
+    markPerfHttpRead('models-marketplace', now);
+    expect(hasRecentPerfHttpRead('models-marketplace', now + 299_999, 300_000)).toBe(true);
+    expect(hasRecentPerfHttpRead('models-marketplace', now + 300_001, 300_000)).toBe(false);
+  });
+
+  it('命名空间隔离：一个登记不满足另一个', () => {
+    markPerfHttpRead('channel-perf', now);
+    expect(hasRecentPerfHttpRead('models-marketplace', now + 1000, 300_000)).toBe(false);
+    expect(hasRecentPerfHttpRead('channel-perf', now + 1000, 300_000)).toBe(true);
+  });
+
+  it('hasAnyFreshPerfCache：无存储/过期假、新鲜真', () => {
+    expect(hasAnyFreshPerfCache(now)).toBe(false);
+    storePerfDetail(1, 'm', 24, {}, now - PERF_DATA_TTL_MS - 1);
+    expect(hasAnyFreshPerfCache(now)).toBe(false);
+    storePerfDetail(1, 'm', 1, {}, now - 1000);
+    expect(hasAnyFreshPerfCache(now)).toBe(true);
+  });
+
+  it('唤醒回调：登记后 request 触发、置空后不触发', () => {
+    let fired = 0;
+    setPerfWarmWakeHandler(() => { fired += 1; });
+    requestPerfWarmWake();
+    expect(fired).toBe(1);
+    setPerfWarmWakeHandler(null);
+    requestPerfWarmWake();
+    expect(fired).toBe(1);
+  });
+});
+
+describe('探测退避（切片 B：null 站退避）', () => {
+  const now = 3_000_000_000_000;
+  it('登记后窗内命中、超窗放行并自清', () => {
+    markPerfProbeBackoff(42, now, 60_000);
+    expect(inPerfProbeBackoff(42, now + 59_999)).toBe(true);
+    expect(inPerfProbeBackoff(42, now + 60_001)).toBe(false);
+    expect(inPerfProbeBackoff(42, now + 60_002)).toBe(false); // 已清
+  });
+  it('backoffMs<=0 不登记（env 调 0 = 关闭退避）', () => {
+    markPerfProbeBackoff(43, now, 0);
+    expect(inPerfProbeBackoff(43, now)).toBe(false);
+  });
+  it('clear 后立即放行', () => {
+    markPerfProbeBackoff(44, now, 60_000);
+    clearPerfProbeBackoff(44);
+    expect(inPerfProbeBackoff(44, now)).toBe(false);
+  });
+  it('按站隔离', () => {
+    markPerfProbeBackoff(45, now, 60_000);
+    expect(inPerfProbeBackoff(46, now)).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ import { sendNotification } from './notifyService.js';
 import { buildDailySummaryNotification, collectDailySummaryMetrics } from './dailySummaryService.js';
 import { cleanupConfiguredLogs } from './logCleanupService.js';
 import { normalizeLogCleanupRetentionDays } from '../shared/logCleanupRetentionDays.js';
+import { isSchedulerRoleAllowed } from './leaderElection.js';
 import { formatCheckinDelayWindow, intervalAccountOffsetMs } from '../shared/checkinDelayPolicy.js';
 import { formatLocalDate, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import {
@@ -416,6 +417,7 @@ function queueCheckinDelayRuntimeSync(reason: string): Promise<void> {
  * 内部完成），因此这条通路只负责装载与触发扫描。
  */
 export function updateCheckinDelaySettings() {
+  if (!isSchedulerRoleAllowed()) return;
   void queueCheckinDelayRuntimeSync('delay settings updated');
 }
 
@@ -503,6 +505,7 @@ function createLogCleanupTask(cronExpr: string) {
 }
 
 export async function startScheduler() {
+  if (!isSchedulerRoleAllowed()) return;
   const activeCheckinCron = await resolveCronSetting('checkin_cron', config.checkinCron);
   const activeCheckinScheduleMode = await resolveJsonSetting<CheckinScheduleMode>(
     'checkin_schedule_mode',
@@ -557,6 +560,20 @@ export async function startScheduler() {
   await queueCheckinDelayRuntimeSync('scheduler start');
 }
 
+/** 停止全部调度任务（cron 与 interval 唤醒定时器），用于失去选主身份时卸载后台负载。 */
+export async function stopScheduler(): Promise<void> {
+  stopCheckinSchedule();
+  balanceTask?.stop();
+  balanceTask = null;
+  dailySummaryTask?.stop();
+  dailySummaryTask = null;
+  logCleanupTask?.stop();
+  logCleanupTask = null;
+  await delayRuntimeSyncChain.catch(() => undefined);
+  stopCheckinDelayRuntime('leadership lost');
+  setCheckinIntervalResyncHook(null);
+}
+
 export function updateCheckinCron(cronExpr: string) {
   updateCheckinSchedule({
     mode: 'cron',
@@ -582,6 +599,8 @@ export function updateCheckinSchedule(input: {
   if (!Number.isFinite(nextIntervalHours) || nextIntervalHours < 1 || nextIntervalHours > 24) {
     throw new Error(`Invalid interval hours: ${String(nextIntervalHours)}`);
   }
+  // 非 leader 只保存共享设置，不在本机重建调度。
+  if (!isSchedulerRoleAllowed()) return;
 
   config.checkinScheduleMode = nextMode;
   config.checkinCron = nextCronExpr;
@@ -598,6 +617,7 @@ export function updateCheckinSchedule(input: {
 
 export function updateBalanceRefreshCron(cronExpr: string) {
   if (!cron.validate(cronExpr)) throw new Error(`Invalid cron: ${cronExpr}`);
+  if (!isSchedulerRoleAllowed()) return;
   config.balanceRefreshCron = cronExpr;
   balanceTask?.stop();
   balanceTask = createBalanceTask(cronExpr);
@@ -613,6 +633,7 @@ export function updateLogCleanupSettings(input: {
   if (!cron.validate(cronExpr)) throw new Error(`Invalid cron: ${cronExpr}`);
 
   const retentionDays = normalizeLogCleanupRetentionDays(input.retentionDays ?? config.logCleanupRetentionDays);
+  if (!isSchedulerRoleAllowed()) return;
 
   config.logCleanupCron = cronExpr;
   if (input.usageLogsEnabled !== undefined) config.logCleanupUsageLogsEnabled = !!input.usageLogsEnabled;

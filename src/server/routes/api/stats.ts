@@ -23,7 +23,16 @@ import {
 import { parseCheckinRewardAmount } from "../../services/checkinRewardParser.js";
 import { estimateRewardWithTodayIncomeFallback } from "../../services/todayIncomeRewardService.js";
 // S3-1：公示指标只读预热缓存并交 shared 权威层判值，渲染路径绝不发上游请求（判据 5）。
-import { getCachedPerfDetail, getCachedPerfSummary, requestPerfDetailWarm, runPerfWarmSweep } from "../../services/perfMetricsWarmService.js";
+// 读者门控：本 handler 登记一次真实读取并视情况唤醒预热（follower 不唤醒，见 warmService）。
+import {
+  getCachedPerfDetail,
+  getCachedPerfSummary,
+  markPerfHttpRead,
+  PERF_READ_NAMESPACE_MODELS_MARKETPLACE,
+  requestPerfDetailWarm,
+  requestPerfWarmWake,
+  runPerfWarmSweep,
+} from "../../services/perfMetricsWarmService.js";
 import { buildGroupPerfSnapshotMap, buildModelPerfSnapshot } from "../../services/perfMetricsSnapshot.js";
 import type { PerfSnapshot } from "../../../shared/perfMetricsValue.js";
 import {
@@ -1114,6 +1123,9 @@ export async function statsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { refresh?: string; includePricing?: string } }>(
     "/api/models/marketplace",
     async (request) => {
+      // 读者门控登记：本端点消费 perf 公示缓存，是预热轮的主要读者。
+      markPerfHttpRead(PERF_READ_NAMESPACE_MODELS_MARKETPLACE);
+      requestPerfWarmWake();
       const refreshRequested = parseBooleanFlag(request.query.refresh);
       const includePricing = parseBooleanFlag(request.query.includePricing);
 

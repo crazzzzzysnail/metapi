@@ -31,7 +31,7 @@ import { oauthRoutes } from './routes/api/oauth.js';
 import { siteAnnouncementsRoutes } from './routes/api/siteAnnouncements.js';
 import { updateCenterRoutes } from './routes/api/updateCenter.js';
 import { proxyRoutes } from './routes/proxy/router.js';
-import { startScheduler } from './services/checkinScheduler.js';
+import { startScheduler, stopScheduler } from './services/checkinScheduler.js';
 import * as routeRefreshWorkflow from './services/routeRefreshWorkflow.js';
 import { startProxyFileRetentionService, stopProxyFileRetentionService } from './services/proxyFileRetentionService.js';
 import { setLegacyProxyLogRetentionFallbackEnabled, stopProxyLogRetentionService } from './services/proxyLogRetentionService.js';
@@ -69,7 +69,7 @@ import {
   startUsageAggregationProjectorScheduler,
   stopUsageAggregationProjectorScheduler,
 } from './services/usageAggregationService.js';
-import { reloadBackupWebdavScheduler } from './services/backupService.js';
+import { reloadBackupWebdavScheduler, stopBackupWebdavScheduler } from './services/backupService.js';
 import { ensureRuntimeDatabaseReady } from './runtimeDatabaseBootstrap.js';
 import { isPublicApiRoute, registerDesktopRoutes } from './desktop.js';
 import { existsSync } from 'fs';
@@ -80,6 +80,8 @@ import {
   parseSettingFromMap,
 } from './runtimeSettingsHydration.js';
 import { normalizeLogCleanupRetentionDays } from './shared/logCleanupRetentionDays.js';
+import { startLeaderElection, stopLeaderElection, isLeader, getSessionLockReliability } from './services/leaderElection.js';
+import { reloadSiteRuntimeHealthFromSettings } from './services/tokenRouter.js';
 import {
   db,
   ensureProxyFileCompatibilityColumns,
@@ -273,35 +275,71 @@ if (existsSync(webDir)) {
   });
 }
 
-// Start scheduler
-await startScheduler();
-await reloadBackupWebdavScheduler();
-startSiteAnnouncementPolling();
-startModelAvailabilityProbeScheduler();
-startChannelRecoveryProbeScheduler();
-startPerfMetricsWarmScheduler();
-startSub2ApiManagedRefreshScheduler();
-startUpdateCenterPolling();
-startUsageAggregationProjectorScheduler();
-startAdminSnapshotWarmScheduler();
+// 后台调度器的启动与停止对称集合：由选主结果门控，仅 leader 运行。
+async function startBackgroundSchedulers(): Promise<void> {
+  await startScheduler();
+  await reloadBackupWebdavScheduler();
+  startSiteAnnouncementPolling();
+  startModelAvailabilityProbeScheduler();
+  startChannelRecoveryProbeScheduler();
+  startPerfMetricsWarmScheduler();
+  startSub2ApiManagedRefreshScheduler();
+  startUpdateCenterPolling();
+  startUsageAggregationProjectorScheduler();
+  startAdminSnapshotWarmScheduler();
+  setLegacyProxyLogRetentionFallbackEnabled(!config.logCleanupConfigured);
+  startProxyFileRetentionService();
+}
+
+async function stopBackgroundSchedulers(): Promise<void> {
+  await stopScheduler();
+  stopBackupWebdavScheduler();
+  stopSiteAnnouncementPolling();
+  stopModelAvailabilityProbeScheduler();
+  stopChannelRecoveryProbeScheduler();
+  stopPerfMetricsWarmScheduler();
+  await stopSub2ApiManagedRefreshScheduler();
+  stopUpdateCenterPolling();
+  await stopUsageAggregationProjectorScheduler();
+  await stopAdminSnapshotWarmScheduler();
+  stopProxyLogRetentionService();
+  stopProxyFileRetentionService();
+}
+
+// 就绪探针：DB 不可达时返回 503，供反代健康检查判死（防崩溃循环节点骗过回切）。
+// 路径不在 /api 前缀内，requiresAdminAuth 天然放行，无需鉴权。
+app.get('/healthz', async (_request, reply) => {
+  try {
+    await db.select({ id: schema.sites.id }).from(schema.sites).limit(1).get();
+  } catch {
+    return reply.code(503).send({ ok: false });
+  }
+  return { ok: true, leader: isLeader(), lock: getSessionLockReliability() };
+});
+
 try {
   await startOAuthLoopbackCallbackServers();
 } catch (error) {
   console.warn(`Failed to start OAuth callback listeners: ${(error as Error)?.message || 'unknown error'}`);
 }
-setLegacyProxyLogRetentionFallbackEnabled(!config.logCleanupConfigured);
-startProxyFileRetentionService();
+
+// 备站周期重载路由健康态：leader 自产观测无需重载，仅非 leader 节点合并。
+const standbyHealthReloadTimer = setInterval(() => {
+  if (isLeader()) return;
+  void reloadSiteRuntimeHealthFromSettings();
+}, Math.max(10, config.standbyHealthReloadSec) * 1000);
+standbyHealthReloadTimer.unref?.();
+
+// 选主：mysql/postgres 走 DB 会话锁；sqlite 或 off 模式本机恒为主（行为与改造前一致）。
+await startLeaderElection({
+  onGain: () => startBackgroundSchedulers(),
+  onLoss: () => stopBackgroundSchedulers(),
+});
+
 app.addHook('onClose', async () => {
-  stopSiteAnnouncementPolling();
-  stopUpdateCenterPolling();
-  stopProxyFileRetentionService();
-  stopProxyLogRetentionService();
-  stopModelAvailabilityProbeScheduler();
-  stopChannelRecoveryProbeScheduler();
-  stopPerfMetricsWarmScheduler();
-  await stopUsageAggregationProjectorScheduler();
-  await stopAdminSnapshotWarmScheduler();
-  await stopSub2ApiManagedRefreshScheduler();
+  clearInterval(standbyHealthReloadTimer);
+  await stopLeaderElection();
+  await stopBackgroundSchedulers();
   await stopOAuthLoopbackCallbackServers();
 });
 

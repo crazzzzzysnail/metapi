@@ -5,6 +5,7 @@ import { startBackgroundTask } from './backgroundTaskService.js';
 import { isUsableAccountToken, ACCOUNT_TOKEN_VALUE_STATUS_READY } from './accountTokenService.js';
 import { probeRuntimeModel } from './runtimeModelProbe.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
+import { isSchedulerRoleAllowed } from './leaderElection.js';
 
 type ProbeStatus = 'supported' | 'unsupported' | 'inconclusive' | 'skipped';
 
@@ -415,6 +416,13 @@ export function queueModelAvailabilityProbeTask(input: {
 
 export function startModelAvailabilityProbeScheduler(intervalMs = config.modelAvailabilityProbeIntervalMs) {
   stopModelAvailabilityProbeScheduler();
+  // 非 leader 不装载本机探测调度。
+  if (!isSchedulerRoleAllowed()) {
+    return {
+      enabled: false,
+      intervalMs: 0,
+    };
+  }
   if (!config.modelAvailabilityProbeEnabled) {
     return {
       enabled: false,

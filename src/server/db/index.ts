@@ -14,6 +14,7 @@ import { ensureRouteGroupingSchemaCompatibility } from './routeGroupingSchemaCom
 import { ensureProxyFileSchemaCompatibility } from './proxyFileSchemaCompatibility.js';
 import { executeLegacyCompat, executeLegacyCompatSync } from './legacySchemaCompat.js';
 import { config } from '../config.js';
+import { resolveDbSsl, stripMysqlSslParams } from './sslOptions.js';
 import { sanitizeQueryError } from './queryErrorSanitizer.js';
 import { ensureRuntimeDatabaseReady } from '../runtimeDatabaseBootstrap.js';
 import { mkdirSync } from 'fs';
@@ -62,11 +63,12 @@ function buildMysqlPoolOptions(
   sslEnabled = config.dbSsl,
 ): mysql.PoolOptions {
   const poolOptions: mysql.PoolOptions = {
-    uri: connectionString,
+    uri: stripMysqlSslParams(connectionString),
     jsonStrings: true,
   };
-  if (sslEnabled) {
-    poolOptions.ssl = { rejectUnauthorized: false };
+  const ssl = resolveDbSsl('mysql', connectionString, sslEnabled);
+  if (ssl.ssl !== undefined) {
+    poolOptions.ssl = ssl.ssl;
   }
   return poolOptions;
 }
@@ -76,8 +78,9 @@ function buildPostgresPoolOptions(
   sslEnabled = config.dbSsl,
 ): pg.PoolConfig {
   const poolOptions: pg.PoolConfig = { connectionString };
-  if (sslEnabled) {
-    poolOptions.ssl = { rejectUnauthorized: false };
+  const ssl = resolveDbSsl('postgres', connectionString, sslEnabled);
+  if (ssl.ssl !== undefined) {
+    poolOptions.ssl = ssl.ssl;
   }
   return poolOptions;
 }
@@ -1523,6 +1526,95 @@ export async function closeDbConnections(): Promise<void> {
     sqliteConnection.close();
     sqliteConnection = null;
   }
+}
+
+export interface LockedSettingsStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: unknown): Promise<void>;
+}
+
+/** 用连接池独占连接执行设置行会话锁，避免锁期间连接被池内其它查询复用。 */
+export async function withDatabaseSettingsSessionLock<T>(
+  lockName: string,
+  postgresLockKey: number,
+  operation: (store: LockedSettingsStore) => Promise<T>,
+): Promise<T | null> {
+  if (runtimeDbDialect === 'mysql') {
+    if (!mysqlPool) throw new Error('MySQL pool is not initialized');
+    const connection = await mysqlPool.getConnection();
+    let acquired = false;
+    let reusable = true;
+    try {
+      const [rows] = await connection.query('SELECT GET_LOCK(?, 5) AS acquired', [lockName]);
+      acquired = Array.isArray(rows) && Number((rows[0] as { acquired?: unknown } | undefined)?.acquired) === 1;
+      if (!acquired) return null;
+      return await operation({
+        async get(key) {
+          const [resultRows] = await connection.query('SELECT `value` FROM `settings` WHERE `key` = ? LIMIT 1', [key]);
+          const row = Array.isArray(resultRows) ? resultRows[0] as { value?: string | null } | undefined : undefined;
+          return row?.value ?? null;
+        },
+        async set(key, value) {
+          await connection.query(
+            'INSERT INTO `settings` (`key`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
+            [key, JSON.stringify(value)],
+          );
+        },
+      });
+    } finally {
+      if (acquired) {
+        try {
+          await connection.query('SELECT RELEASE_LOCK(?)', [lockName]);
+        } catch {
+          reusable = false;
+        }
+      }
+      if (reusable) connection.release();
+      else connection.destroy();
+    }
+  }
+
+  if (runtimeDbDialect === 'postgres') {
+    if (!pgPool) throw new Error('PostgreSQL pool is not initialized');
+    const client = await pgPool.connect();
+    let acquired = false;
+    let releaseError: Error | undefined;
+    try {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const result = await client.query(
+          'SELECT pg_try_advisory_lock($1::bigint) AS acquired',
+          [String(postgresLockKey)],
+        );
+        acquired = result.rows?.[0]?.acquired === true;
+        if (acquired) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!acquired) return null;
+      return await operation({
+        async get(key) {
+          const result = await client.query('SELECT "value" FROM "settings" WHERE "key" = $1 LIMIT 1', [key]);
+          return (result.rows?.[0] as { value?: string | null } | undefined)?.value ?? null;
+        },
+        async set(key, value) {
+          await client.query(
+            'INSERT INTO "settings" ("key", "value") VALUES ($1, $2) ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value"',
+            [key, JSON.stringify(value)],
+          );
+        },
+      });
+    } finally {
+      if (acquired) {
+        try {
+          await client.query('SELECT pg_advisory_unlock($1::bigint)', [String(postgresLockKey)]);
+        } catch (error) {
+          releaseError = error as Error;
+        }
+      }
+      client.release(releaseError);
+    }
+  }
+
+  throw new Error(`Session locks are not supported for DB_TYPE=${runtimeDbDialect}`);
 }
 
 export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean): Promise<void> {

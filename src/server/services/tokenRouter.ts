@@ -1,6 +1,6 @@
 ﻿import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import { upsertSetting } from '../db/upsertSetting.js';
+import { withSettingSessionLock } from '../db/sessionLock.js';
 import {
   config,
   normalizeTokenRouterFailureCooldownMaxSec,
@@ -120,6 +120,9 @@ const SITE_HISTORICAL_LATENCY_BASELINE_MS = 2_000;
 const SITE_HISTORICAL_LATENCY_WINDOW_MS = 20_000;
 const SITE_HISTORICAL_MAX_LATENCY_PENALTY = 0.18;
 const SITE_RUNTIME_HEALTH_SETTING_KEY = 'token_router_site_runtime_health_v1';
+const SITE_RUNTIME_HEALTH_LOCK_NAME = 'metapi:site-runtime-health:persist';
+const SITE_RUNTIME_HEALTH_LOCK_KEY_PG = 72_450_049_114;
+const SITE_RUNTIME_HEALTH_TOMBSTONE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SITE_RUNTIME_HEALTH_PERSIST_DEBOUNCE_MS = 500;
 const SITE_RUNTIME_HEALTH_PERSIST_STALE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SITE_RUNTIME_HEALTH_PERSIST_IDLE_TTL_MS = 12 * 60 * 60 * 1000;
@@ -191,6 +194,8 @@ type SiteRuntimeHealthPersistencePayload = {
   savedAtMs: number;
   globalBySiteId: Record<string, SiteRuntimeHealthState>;
   modelBySiteId: Record<string, Record<string, SiteRuntimeHealthState>>;
+  deletedGlobalBySiteId?: Record<string, number>;
+  deletedModelBySiteId?: Record<string, Record<string, number>>;
 };
 
 type SiteRuntimeHealthDetails = {
@@ -243,6 +248,7 @@ type StableFirstObservationProgressState = {
 
 const siteRuntimeHealthStates = new Map<number, SiteRuntimeHealthState>();
 const siteModelRuntimeHealthStates = new Map<number, Map<string, SiteRuntimeHealthState>>();
+const deletedSiteRuntimeHealthStates = new Map<string, number>();
 const stableFirstLastSelectedSiteByKey = new Map<string, number>();
 const MAX_STABLE_FIRST_ROTATION_KEYS = 1024;
 const stableFirstObservationProgressByKey = new Map<string, StableFirstObservationProgressState>();
@@ -796,19 +802,194 @@ function shouldPersistSiteRuntimeHealthState(state: SiteRuntimeHealthState, nowM
   return (nowMs - lastTouchedAtMs) <= SITE_RUNTIME_HEALTH_PERSIST_IDLE_TTL_MS;
 }
 
+function globalHealthTombstoneKey(siteId: number): string {
+  return `global:${siteId}`;
+}
+
+function modelHealthTombstoneKey(siteId: number, modelKey: string): string {
+  return `model:${siteId}:${modelKey}`;
+}
+
+function markSiteRuntimeHealthDeleted(key: string, deletedAtMs = Date.now()): boolean {
+  const existing = deletedSiteRuntimeHealthStates.get(key) ?? 0;
+  if (deletedAtMs <= existing) return false;
+  deletedSiteRuntimeHealthStates.set(key, deletedAtMs);
+  return true;
+}
+
+function clearSiteRuntimeHealthDeleted(key: string, updatedAtMs: number): void {
+  const deletedAtMs = deletedSiteRuntimeHealthStates.get(key);
+  if (deletedAtMs !== undefined && updatedAtMs >= deletedAtMs) {
+    deletedSiteRuntimeHealthStates.delete(key);
+  }
+}
+
+function parseSiteRuntimeHealthPersistencePayload(value: string | null): SiteRuntimeHealthPersistencePayload | null {
+  if (!value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!isRecord(parsed)) return null;
+    return {
+      version: 1,
+      savedAtMs: readFiniteInteger(parsed.savedAtMs) ?? 0,
+      globalBySiteId: isRecord(parsed.globalBySiteId)
+        ? parsed.globalBySiteId as Record<string, SiteRuntimeHealthState>
+        : {},
+      modelBySiteId: isRecord(parsed.modelBySiteId)
+        ? parsed.modelBySiteId as Record<string, Record<string, SiteRuntimeHealthState>>
+        : {},
+      deletedGlobalBySiteId: isRecord(parsed.deletedGlobalBySiteId)
+        ? parsed.deletedGlobalBySiteId as Record<string, number>
+        : {},
+      deletedModelBySiteId: isRecord(parsed.deletedModelBySiteId)
+        ? parsed.deletedModelBySiteId as Record<string, Record<string, number>>
+        : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function applySiteRuntimeHealthState<K extends number | string>(
+  states: Map<K, SiteRuntimeHealthState>,
+  key: K,
+  tombstoneKey: string,
+  incoming: SiteRuntimeHealthState | null,
+): boolean {
+  const existing = states.get(key);
+  const deletedAtMs = deletedSiteRuntimeHealthStates.get(tombstoneKey);
+  let changed = false;
+
+  if (existing && deletedAtMs !== undefined && deletedAtMs >= existing.lastUpdatedAtMs) {
+    states.delete(key);
+    changed = true;
+  }
+
+  if (!incoming) return changed;
+
+  const nextExisting = states.get(key);
+  const currentDeletedAtMs = deletedSiteRuntimeHealthStates.get(tombstoneKey);
+  if (currentDeletedAtMs !== undefined && currentDeletedAtMs >= incoming.lastUpdatedAtMs) {
+    return changed;
+  }
+  if (currentDeletedAtMs !== undefined && incoming.lastUpdatedAtMs > currentDeletedAtMs) {
+    deletedSiteRuntimeHealthStates.delete(tombstoneKey);
+  }
+  if (nextExisting && nextExisting.lastUpdatedAtMs >= incoming.lastUpdatedAtMs) return changed;
+
+  states.set(key, incoming);
+  return true;
+}
+
+function applySiteRuntimeHealthPersistencePayload(
+  payload: SiteRuntimeHealthPersistencePayload,
+  nowMs = Date.now(),
+): number {
+  let applied = 0;
+  const cutoffMs = nowMs - SITE_RUNTIME_HEALTH_TOMBSTONE_TTL_MS;
+
+  for (const [key, deletedAtMs] of deletedSiteRuntimeHealthStates.entries()) {
+    if (deletedAtMs < cutoffMs) deletedSiteRuntimeHealthStates.delete(key);
+  }
+
+  for (const [siteIdKey, deletedAtMs] of Object.entries(payload.deletedGlobalBySiteId ?? {})) {
+    const siteId = Number(siteIdKey);
+    if (!Number.isFinite(siteId) || siteId <= 0 || !Number.isFinite(deletedAtMs) || deletedAtMs < cutoffMs) continue;
+    if (markSiteRuntimeHealthDeleted(globalHealthTombstoneKey(siteId), deletedAtMs)) applied += 1;
+  }
+  for (const [siteIdKey, modelDeletes] of Object.entries(payload.deletedModelBySiteId ?? {})) {
+    const siteId = Number(siteIdKey);
+    if (!Number.isFinite(siteId) || siteId <= 0 || !isRecord(modelDeletes)) continue;
+    for (const [modelKey, deletedAtMs] of Object.entries(modelDeletes)) {
+      if (!Number.isFinite(deletedAtMs) || deletedAtMs < cutoffMs) continue;
+      if (markSiteRuntimeHealthDeleted(modelHealthTombstoneKey(siteId, modelKey), deletedAtMs)) applied += 1;
+    }
+  }
+
+  for (const [siteIdKey, stateRaw] of Object.entries(payload.globalBySiteId)) {
+    const siteId = Number(siteIdKey);
+    if (!Number.isFinite(siteId) || siteId <= 0) continue;
+    const incoming = hydrateSiteRuntimeHealthState(stateRaw);
+    if (!incoming) continue;
+    if (applySiteRuntimeHealthState(
+      siteRuntimeHealthStates,
+      siteId,
+      globalHealthTombstoneKey(siteId),
+      incoming,
+    )) applied += 1;
+  }
+
+  for (const [siteIdKey, modelStatesRaw] of Object.entries(payload.modelBySiteId)) {
+    const siteId = Number(siteIdKey);
+    if (!Number.isFinite(siteId) || siteId <= 0 || !isRecord(modelStatesRaw)) continue;
+    let states = siteModelRuntimeHealthStates.get(siteId);
+    if (!states) {
+      states = new Map<string, SiteRuntimeHealthState>();
+      siteModelRuntimeHealthStates.set(siteId, states);
+    }
+    for (const [rawModelKey, stateRaw] of Object.entries(modelStatesRaw)) {
+      const modelKey = normalizeModelAlias(rawModelKey);
+      if (!modelKey) continue;
+      const incoming = hydrateSiteRuntimeHealthState(stateRaw);
+      if (!incoming) continue;
+      if (applySiteRuntimeHealthState(
+        states,
+        modelKey,
+        modelHealthTombstoneKey(siteId, modelKey),
+        incoming,
+      )) applied += 1;
+    }
+  }
+
+  for (const [siteId, state] of siteRuntimeHealthStates.entries()) {
+    if (applySiteRuntimeHealthState(
+      siteRuntimeHealthStates,
+      siteId,
+      globalHealthTombstoneKey(siteId),
+      null,
+    )) applied += 1;
+  }
+  for (const [siteId, states] of siteModelRuntimeHealthStates.entries()) {
+    for (const [modelKey] of states.entries()) {
+      if (applySiteRuntimeHealthState(
+        states,
+        modelKey,
+        modelHealthTombstoneKey(siteId, modelKey),
+        null,
+      )) applied += 1;
+    }
+    if (states.size === 0) siteModelRuntimeHealthStates.delete(siteId);
+  }
+  return applied;
+}
+
 function buildSiteRuntimeHealthPersistencePayload(nowMs = Date.now()): SiteRuntimeHealthPersistencePayload {
   const globalBySiteId: Record<string, SiteRuntimeHealthState> = {};
   const modelBySiteId: Record<string, Record<string, SiteRuntimeHealthState>> = {};
 
   for (const [siteId, state] of siteRuntimeHealthStates.entries()) {
-    if (!shouldPersistSiteRuntimeHealthState(state, nowMs)) continue;
+    const tombstoneKey = globalHealthTombstoneKey(siteId);
+    const deletedAtMs = deletedSiteRuntimeHealthStates.get(tombstoneKey);
+    if (deletedAtMs !== undefined && deletedAtMs >= state.lastUpdatedAtMs) continue;
+    if (!shouldPersistSiteRuntimeHealthState(state, nowMs)) {
+      markSiteRuntimeHealthDeleted(tombstoneKey, nowMs);
+      continue;
+    }
+    if (deletedAtMs !== undefined) deletedSiteRuntimeHealthStates.delete(tombstoneKey);
     globalBySiteId[String(siteId)] = cloneSiteRuntimeHealthState(state);
   }
 
   for (const [siteId, modelStates] of siteModelRuntimeHealthStates.entries()) {
     const persistedModels: Record<string, SiteRuntimeHealthState> = {};
     for (const [modelKey, state] of modelStates.entries()) {
-      if (!shouldPersistSiteRuntimeHealthState(state, nowMs)) continue;
+      const tombstoneKey = modelHealthTombstoneKey(siteId, modelKey);
+      const deletedAtMs = deletedSiteRuntimeHealthStates.get(tombstoneKey);
+      if (deletedAtMs !== undefined && deletedAtMs >= state.lastUpdatedAtMs) continue;
+      if (!shouldPersistSiteRuntimeHealthState(state, nowMs)) {
+        markSiteRuntimeHealthDeleted(tombstoneKey, nowMs);
+        continue;
+      }
+      if (deletedAtMs !== undefined) deletedSiteRuntimeHealthStates.delete(tombstoneKey);
       persistedModels[modelKey] = cloneSiteRuntimeHealthState(state);
     }
     if (Object.keys(persistedModels).length > 0) {
@@ -816,29 +997,64 @@ function buildSiteRuntimeHealthPersistencePayload(nowMs = Date.now()): SiteRunti
     }
   }
 
+  const deletedGlobalBySiteId: Record<string, number> = {};
+  const deletedModelBySiteId: Record<string, Record<string, number>> = {};
+  for (const [key, deletedAtMs] of deletedSiteRuntimeHealthStates.entries()) {
+    if (deletedAtMs < nowMs - SITE_RUNTIME_HEALTH_TOMBSTONE_TTL_MS) continue;
+    if (key.startsWith('global:')) {
+      deletedGlobalBySiteId[key.slice('global:'.length)] = deletedAtMs;
+      continue;
+    }
+    if (!key.startsWith('model:')) continue;
+    const separator = key.indexOf(':', 'model:'.length);
+    if (separator < 0) continue;
+    const siteId = key.slice('model:'.length, separator);
+    const modelKey = key.slice(separator + 1);
+    if (!deletedModelBySiteId[siteId]) deletedModelBySiteId[siteId] = {};
+    deletedModelBySiteId[siteId][modelKey] = deletedAtMs;
+  }
+
   return {
     version: 1,
     savedAtMs: nowMs,
     globalBySiteId,
     modelBySiteId,
+    deletedGlobalBySiteId,
+    deletedModelBySiteId,
   };
 }
 
+async function readSiteRuntimeHealthPersistencePayload(
+  get: (key: string) => Promise<string | null>,
+): Promise<SiteRuntimeHealthPersistencePayload | null> {
+  return parseSiteRuntimeHealthPersistencePayload(await get(SITE_RUNTIME_HEALTH_SETTING_KEY));
+}
+
 async function persistSiteRuntimeHealthState(): Promise<void> {
-  if (siteRuntimeHealthPersistInFlight) {
-    await siteRuntimeHealthPersistInFlight;
-    return;
-  }
-  const persistTask = (async () => {
-    const payload = buildSiteRuntimeHealthPersistencePayload();
-    await upsertSetting(SITE_RUNTIME_HEALTH_SETTING_KEY, payload);
-  })();
-  siteRuntimeHealthPersistInFlight = persistTask.finally(() => {
-    if (siteRuntimeHealthPersistInFlight === persistTask) {
-      siteRuntimeHealthPersistInFlight = null;
+  const previous = siteRuntimeHealthPersistInFlight ?? Promise.resolve();
+  let tracked: Promise<void>;
+  const persistTask = previous.catch(() => undefined).then(async () => {
+    try {
+      const saved = await withSettingSessionLock(
+        SITE_RUNTIME_HEALTH_LOCK_NAME,
+        SITE_RUNTIME_HEALTH_LOCK_KEY_PG,
+        async (store) => {
+          const latest = await readSiteRuntimeHealthPersistencePayload(store.get);
+          if (latest) applySiteRuntimeHealthPersistencePayload(latest);
+          await store.set(SITE_RUNTIME_HEALTH_SETTING_KEY, buildSiteRuntimeHealthPersistencePayload());
+        },
+      );
+      if (saved === null) scheduleSiteRuntimeHealthPersistence();
+    } catch (error) {
+      scheduleSiteRuntimeHealthPersistence();
+      throw error;
     }
   });
-  await siteRuntimeHealthPersistInFlight;
+  tracked = persistTask.finally(() => {
+    if (siteRuntimeHealthPersistInFlight === tracked) siteRuntimeHealthPersistInFlight = null;
+  });
+  siteRuntimeHealthPersistInFlight = tracked;
+  await tracked;
 }
 
 function scheduleSiteRuntimeHealthPersistence(): void {
@@ -854,46 +1070,14 @@ function scheduleSiteRuntimeHealthPersistence(): void {
 async function loadSiteRuntimeHealthStateFromSettings(): Promise<void> {
   siteRuntimeHealthStates.clear();
   siteModelRuntimeHealthStates.clear();
+  deletedSiteRuntimeHealthStates.clear();
 
   const row = await db.select({ value: schema.settings.value })
     .from(schema.settings)
     .where(eq(schema.settings.key, SITE_RUNTIME_HEALTH_SETTING_KEY))
     .get();
-  if (!row?.value) return;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(row.value);
-  } catch {
-    return;
-  }
-  if (!isRecord(parsed)) return;
-
-  const globalBySiteId = isRecord(parsed.globalBySiteId) ? parsed.globalBySiteId : {};
-  for (const [siteIdKey, stateRaw] of Object.entries(globalBySiteId)) {
-    const siteId = Number(siteIdKey);
-    if (!Number.isFinite(siteId) || siteId <= 0) continue;
-    const state = hydrateSiteRuntimeHealthState(stateRaw);
-    if (!state) continue;
-    siteRuntimeHealthStates.set(siteId, state);
-  }
-
-  const modelBySiteId = isRecord(parsed.modelBySiteId) ? parsed.modelBySiteId : {};
-  for (const [siteIdKey, modelStatesRaw] of Object.entries(modelBySiteId)) {
-    const siteId = Number(siteIdKey);
-    if (!Number.isFinite(siteId) || siteId <= 0 || !isRecord(modelStatesRaw)) continue;
-    const hydratedModelStates = new Map<string, SiteRuntimeHealthState>();
-    for (const [rawModelKey, stateRaw] of Object.entries(modelStatesRaw)) {
-      const modelKey = normalizeModelAlias(rawModelKey);
-      if (!modelKey) continue;
-      const state = hydrateSiteRuntimeHealthState(stateRaw);
-      if (!state) continue;
-      hydratedModelStates.set(modelKey, state);
-    }
-    if (hydratedModelStates.size > 0) {
-      siteModelRuntimeHealthStates.set(siteId, hydratedModelStates);
-    }
-  }
+  const payload = parseSiteRuntimeHealthPersistencePayload(row?.value ?? null);
+  if (payload) applySiteRuntimeHealthPersistencePayload(payload);
 }
 
 async function ensureSiteRuntimeHealthStateLoaded(): Promise<void> {
@@ -913,19 +1097,50 @@ async function ensureSiteRuntimeHealthStateLoaded(): Promise<void> {
   await siteRuntimeHealthLoadPromise;
 }
 
+/**
+ * 从共享库重读路由健康态并按条目合并（新者胜），供备站周期调用。
+ * 不翻 siteRuntimeHealthLoaded、不清空本地：备站无流量时只进不出，
+ * 分裂态（本节点接流量但未持锁）下与本机观测互不回滚。
+ * 读失败/解析失败或锁忙时返回 null 并保留旧值。
+ */
+export async function reloadSiteRuntimeHealthFromSettings(): Promise<{ applied: number } | null> {
+  try {
+    return await withSettingSessionLock(
+      SITE_RUNTIME_HEALTH_LOCK_NAME,
+      SITE_RUNTIME_HEALTH_LOCK_KEY_PG,
+      async (store) => {
+        const payload = await readSiteRuntimeHealthPersistencePayload(store.get);
+        if (!payload) return null;
+        return { applied: applySiteRuntimeHealthPersistencePayload(payload) };
+      },
+    );
+  } catch {
+    return null;
+  }
+}
+
+
 function recordSiteRuntimeFailure(siteId: number, context: SiteRuntimeFailureContext = {}, nowMs = Date.now()): void {
-  applyRuntimeHealthFailure(getOrCreateSiteRuntimeHealthState(siteId, nowMs), context, nowMs);
+  const globalState = getOrCreateSiteRuntimeHealthState(siteId, nowMs);
+  clearSiteRuntimeHealthDeleted(globalHealthTombstoneKey(siteId), globalState.lastUpdatedAtMs);
+  applyRuntimeHealthFailure(globalState, context, nowMs);
   const modelState = getOrCreateSiteModelRuntimeHealthState(siteId, context.modelName, nowMs);
   if (modelState) {
+    const modelKey = normalizeModelAlias(context.modelName || '');
+    if (modelKey) clearSiteRuntimeHealthDeleted(modelHealthTombstoneKey(siteId, modelKey), modelState.lastUpdatedAtMs);
     applyRuntimeHealthFailure(modelState, context, nowMs);
   }
   scheduleSiteRuntimeHealthPersistence();
 }
 
 function recordSiteRuntimeSuccess(siteId: number, latencyMs: number, modelName?: string | null, nowMs = Date.now()): void {
-  applyRuntimeHealthSuccess(getOrCreateSiteRuntimeHealthState(siteId, nowMs), latencyMs, nowMs);
+  const globalState = getOrCreateSiteRuntimeHealthState(siteId, nowMs);
+  clearSiteRuntimeHealthDeleted(globalHealthTombstoneKey(siteId), globalState.lastUpdatedAtMs);
+  applyRuntimeHealthSuccess(globalState, latencyMs, nowMs);
   const modelState = getOrCreateSiteModelRuntimeHealthState(siteId, modelName, nowMs);
   if (modelState) {
+    const modelKey = normalizeModelAlias(modelName || '');
+    if (modelKey) clearSiteRuntimeHealthDeleted(modelHealthTombstoneKey(siteId, modelKey), modelState.lastUpdatedAtMs);
     applyRuntimeHealthSuccess(modelState, latencyMs, nowMs);
   }
   scheduleSiteRuntimeHealthPersistence();
@@ -934,6 +1149,7 @@ function recordSiteRuntimeSuccess(siteId: number, latencyMs: number, modelName?:
 export function resetSiteRuntimeHealthState(): void {
   siteRuntimeHealthStates.clear();
   siteModelRuntimeHealthStates.clear();
+  deletedSiteRuntimeHealthStates.clear();
   stableFirstObservationProgressByKey.clear();
   stableFirstObservationSiteCooldownByKey.clear();
   siteRuntimeHealthLoaded = false;
@@ -966,14 +1182,14 @@ function clearRuntimeHealthStatesForChannels(rows: Array<{
   const modelKeysBySiteId = new Map<number, Set<string>>();
 
   for (const row of rows) {
-    if (siteRuntimeHealthStates.delete(row.siteId)) {
-      changed = true;
-    }
+    if (siteRuntimeHealthStates.delete(row.siteId)) changed = true;
+    if (markSiteRuntimeHealthDeleted(globalHealthTombstoneKey(row.siteId))) changed = true;
 
     const resolvedModelName = normalizeChannelSourceModel(row.sourceModel)
       || (isExactRouteModelPattern(row.routeModelPattern) ? row.routeModelPattern.trim() : '');
     const modelKey = normalizeModelAlias(resolvedModelName);
     if (!modelKey) continue;
+    if (markSiteRuntimeHealthDeleted(modelHealthTombstoneKey(row.siteId, modelKey))) changed = true;
     if (!modelKeysBySiteId.has(row.siteId)) {
       modelKeysBySiteId.set(row.siteId, new Set());
     }

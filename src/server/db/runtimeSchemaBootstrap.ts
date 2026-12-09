@@ -15,6 +15,7 @@ import {
 import { installPostgresJsonTextParsers } from './postgresJsonTextParsers.js';
 import { introspectLiveSchema } from './schemaIntrospection.js';
 import { resolveGeneratedSchemaContractPath, type SchemaContract } from './schemaContract.js';
+import { resolveDbSsl, stripMysqlSslParams } from './sslOptions.js';
 
 export type RuntimeSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
@@ -322,8 +323,9 @@ async function resolveMySqlIndexPrefixRequirements(
 
 async function createPostgresClient(connectionString: string, ssl: boolean): Promise<RuntimeSchemaClient> {
   const clientOptions: pg.ClientConfig = { connectionString };
-  if (ssl) {
-    clientOptions.ssl = { rejectUnauthorized: false };
+  const resolved = resolveDbSsl('postgres', connectionString, ssl);
+  if (resolved.ssl !== undefined) {
+    clientOptions.ssl = resolved.ssl;
   }
   installPostgresJsonTextParsers();
   const client = new pg.Client(clientOptions);
@@ -348,9 +350,10 @@ async function createPostgresClient(connectionString: string, ssl: boolean): Pro
 }
 
 async function createMySqlClient(connectionString: string, ssl: boolean): Promise<RuntimeSchemaClient> {
-  const connectionOptions: mysql.ConnectionOptions = { uri: connectionString };
-  if (ssl) {
-    connectionOptions.ssl = { rejectUnauthorized: false };
+  const connectionOptions: mysql.ConnectionOptions = { uri: stripMysqlSslParams(connectionString) };
+  const resolved = resolveDbSsl('mysql', connectionString, ssl);
+  if (resolved.ssl !== undefined) {
+    connectionOptions.ssl = resolved.ssl;
   }
   const connection = await mysql.createConnection(connectionOptions);
 

@@ -1,7 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+const schedulerRoleAllowedMock = vi.hoisted(() => vi.fn(() => true));
+
+vi.mock('./leaderElection.js', () => ({
+  isSchedulerRoleAllowed: () => schedulerRoleAllowedMock(),
+}));
 
 type DbModule = typeof import('../db/index.js');
 type ConfigModule = typeof import('../config.js');
@@ -13,6 +19,8 @@ describe('proxyLogRetentionService', () => {
   let config: ConfigModule['config'];
   let cleanupExpiredProxyLogs: RetentionModule['cleanupExpiredProxyLogs'];
   let getProxyLogRetentionCutoffUtc: RetentionModule['getProxyLogRetentionCutoffUtc'];
+  let startProxyLogRetentionService: RetentionModule['startProxyLogRetentionService'];
+  let stopProxyLogRetentionService: RetentionModule['stopProxyLogRetentionService'];
   let dataDir = '';
   let originalRetentionDays = 0;
 
@@ -29,16 +37,21 @@ describe('proxyLogRetentionService', () => {
     config = configModule.config;
     cleanupExpiredProxyLogs = retentionModule.cleanupExpiredProxyLogs;
     getProxyLogRetentionCutoffUtc = retentionModule.getProxyLogRetentionCutoffUtc;
+    startProxyLogRetentionService = retentionModule.startProxyLogRetentionService;
+    stopProxyLogRetentionService = retentionModule.stopProxyLogRetentionService;
     originalRetentionDays = config.proxyLogRetentionDays;
   });
 
   beforeEach(async () => {
+    schedulerRoleAllowedMock.mockReturnValue(true);
+    stopProxyLogRetentionService();
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
   });
 
   afterAll(() => {
+    stopProxyLogRetentionService();
     config.proxyLogRetentionDays = originalRetentionDays;
     delete process.env.DATA_DIR;
   });
@@ -59,6 +72,18 @@ describe('proxyLogRetentionService', () => {
       status: 'active',
     }).returning().get();
   }
+
+  it('follower does not start proxy log retention work', () => {
+    config.proxyLogRetentionDays = 1;
+    schedulerRoleAllowedMock.mockReturnValue(false);
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+
+    startProxyLogRetentionService();
+
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    stopProxyLogRetentionService();
+    setIntervalSpy.mockRestore();
+  });
 
   it('deletes proxy logs older than retention days', async () => {
     config.proxyLogRetentionDays = 7;

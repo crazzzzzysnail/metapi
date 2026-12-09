@@ -128,6 +128,16 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     dbType: parseDbType(env.DB_TYPE),
     dbUrl: (env.DB_URL || '').trim(),
     dbSsl: parseBoolean(env.DB_SSL, false),
+    // 主备选锁模式：auto=按方言抢会话锁（端点不自证互斥时仅告警）；
+    // strict=同 auto，但端点不自证互斥时让出 leader、不跑调度器；off=不选主，每台都跑调度器。
+    leaderLockMode: (() => {
+      const raw = (env.LEADER_LOCK_MODE || 'auto').trim().toLowerCase();
+      if (raw === 'off') return 'off' as const;
+      if (raw === 'strict') return 'strict' as const;
+      return 'auto' as const;
+    })(),
+    // 备站周期重载路由健康态的间隔秒数。
+    standbyHealthReloadSec: Math.max(10, Math.trunc(parseNumber(env.STANDBY_HEALTH_RELOAD_SEC, 45))),
     requestBodyLimit: DEFAULT_REQUEST_BODY_LIMIT,
     routingFallbackUnitCost: Math.max(1e-6, parseNumber(env.ROUTING_FALLBACK_UNIT_COST, 1)),
     proxyFirstByteTimeoutSec: Math.max(0, Math.trunc(parseNumber(env.PROXY_FIRST_BYTE_TIMEOUT_SEC, 0))),
@@ -159,6 +169,13 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     modelAvailabilityProbeIntervalMs: Math.max(60_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_INTERVAL_MS, 30 * 60 * 1000))),
     modelAvailabilityProbeTimeoutMs: Math.max(3_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_TIMEOUT_MS, 15_000))),
     modelAvailabilityProbeConcurrency: Math.max(1, Math.min(16, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_CONCURRENCY, 1)))),
+    // perf 预热空闲流量优化：读者门控 / null 站探测退避 / detail 每站裁剪 / 懒补拉每站并发帽。
+    perfWarmIdleGateEnabled: parseBoolean(env.PERF_WARM_IDLE_GATE_ENABLED, true),
+    perfWarmReadWindowSec: Math.max(10, Math.trunc(parseNumber(env.PERF_WARM_READ_WINDOW_SEC, 300))),
+    perfProbeBackoffSec: Math.max(0, Math.trunc(parseNumber(env.PERF_PROBE_BACKOFF_SEC, 1800))),
+    perfWarmMaxDetailPerSite: Math.max(0, Math.trunc(parseNumber(env.PERF_WARM_MAX_DETAIL_PER_SITE, 20))),
+    perfWarmUsageWindowDays: Math.max(1, Math.trunc(parseNumber(env.PERF_WARM_USAGE_WINDOW_DAYS, 7))),
+    perfWarmLazyPerSite: Math.max(1, Math.trunc(parseNumber(env.PERF_WARM_LAZY_WARM_PER_SITE, 2))),
     proxyLogRetentionDays: Math.max(0, Math.trunc(parseNumber(env.PROXY_LOG_RETENTION_DAYS, 30))),
     proxyLogRetentionPruneIntervalMinutes: Math.max(1, Math.trunc(parseNumber(env.PROXY_LOG_RETENTION_PRUNE_INTERVAL_MINUTES, 30))),
     proxyFileRetentionDays: Math.max(0, Math.trunc(parseNumber(env.PROXY_FILE_RETENTION_DAYS, 30))),

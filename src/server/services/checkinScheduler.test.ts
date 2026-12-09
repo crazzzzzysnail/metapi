@@ -8,6 +8,7 @@ const validateMock = vi.fn(() => true);
 const allMock = vi.fn();
 /** interval 候选查询的行数据出口，缺省空集（逐字保持既有用例行为）。 */
 const allRowsMock = vi.fn(() => [] as unknown[]);
+const schedulerRoleAllowedMock = vi.fn(() => true);
 
 vi.mock('node-cron', () => ({
   default: {
@@ -43,6 +44,10 @@ vi.mock('../db/index.js', () => {
 
 vi.mock('./checkinService.js', () => ({
   checkinAll: (...args: unknown[]) => allMock(...args),
+}));
+
+vi.mock('./leaderElection.js', () => ({
+  isSchedulerRoleAllowed: () => schedulerRoleAllowedMock(),
 }));
 
 // 延迟派发器整体打桩。两个理由：
@@ -84,6 +89,8 @@ describe('checkinScheduler', () => {
     cronStopMock.mockReset();
     scheduleMock.mockClear();
     validateMock.mockClear();
+    schedulerRoleAllowedMock.mockReset();
+    schedulerRoleAllowedMock.mockReturnValue(true);
     allMock.mockReset();
     allRowsMock.mockReset();
     allRowsMock.mockImplementation(() => []);
@@ -104,6 +111,25 @@ describe('checkinScheduler', () => {
     const scheduler = await import('./checkinScheduler.js');
     scheduler.__resetCheckinSchedulerForTests();
     vi.useRealTimers();
+  });
+
+  it('follower receives schedule settings without creating local cron or interval jobs', async () => {
+    schedulerRoleAllowedMock.mockReturnValue(false);
+    const scheduler = await import('./checkinScheduler.js');
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+
+    await scheduler.startScheduler();
+    scheduler.updateCheckinSchedule({ mode: 'cron', cronExpr: '0 8 * * *', intervalHours: 6 });
+    scheduler.updateBalanceRefreshCron('0 * * * *');
+    scheduler.updateLogCleanupSettings({ cronExpr: '0 6 * * *' });
+    scheduler.updateCheckinDelaySettings();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(scheduleMock).not.toHaveBeenCalled();
+    expect(allMock).not.toHaveBeenCalled();
+    expect(ensureSweepMock).not.toHaveBeenCalled();
+    expect(intervalSpy).not.toHaveBeenCalled();
+    intervalSpy.mockRestore();
   });
 
   it('switches from cron mode to interval mode and back', async () => {

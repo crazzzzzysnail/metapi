@@ -24,6 +24,7 @@ import {
   normalizeLogicalColumnType,
   type LogicalColumnType,
 } from './schemaMetadata.js';
+import { resolveDbSsl, stripMysqlSslParams } from './sslOptions.js';
 
 export type SchemaIntrospectionDialect = 'sqlite' | 'mysql' | 'postgres';
 
@@ -363,9 +364,10 @@ async function introspectSqliteSchema(connectionString: string): Promise<SchemaC
 }
 
 async function introspectMySqlSchema(input: SchemaIntrospectionInput): Promise<SchemaContract> {
-  const connectionOptions: mysql.ConnectionOptions = { uri: input.connectionString };
-  if (input.ssl) {
-    connectionOptions.ssl = { rejectUnauthorized: false };
+  const connectionOptions: mysql.ConnectionOptions = { uri: stripMysqlSslParams(input.connectionString) };
+  const resolved = resolveDbSsl('mysql', input.connectionString, !!input.ssl);
+  if (resolved.ssl !== undefined) {
+    connectionOptions.ssl = resolved.ssl;
   }
   const connection = await mysql.createConnection(connectionOptions);
 
@@ -538,8 +540,9 @@ async function introspectMySqlSchema(input: SchemaIntrospectionInput): Promise<S
 
 async function introspectPostgresSchema(input: SchemaIntrospectionInput): Promise<SchemaContract> {
   const clientOptions: pg.ClientConfig = { connectionString: input.connectionString };
-  if (input.ssl) {
-    clientOptions.ssl = { rejectUnauthorized: false };
+  const resolved = resolveDbSsl('postgres', input.connectionString, !!input.ssl);
+  if (resolved.ssl !== undefined) {
+    clientOptions.ssl = resolved.ssl;
   }
   installPostgresJsonTextParsers();
   const client = new pg.Client(clientOptions);
@@ -765,9 +768,10 @@ async function applyMySqlStatements(
   statements: string[],
   resetSchema = false,
 ): Promise<void> {
-  const connectionOptions: mysql.ConnectionOptions = { uri: connectionString };
-  if (ssl) {
-    connectionOptions.ssl = { rejectUnauthorized: false };
+  const connectionOptions: mysql.ConnectionOptions = { uri: stripMysqlSslParams(connectionString) };
+  const resolved = resolveDbSsl('mysql', connectionString, !!ssl);
+  if (resolved.ssl !== undefined) {
+    connectionOptions.ssl = resolved.ssl;
   }
   const connection = await mysql.createConnection(connectionOptions);
   try {
@@ -789,8 +793,9 @@ async function applyPostgresStatements(
   resetSchema = false,
 ): Promise<void> {
   const clientOptions: pg.ClientConfig = { connectionString };
-  if (ssl) {
-    clientOptions.ssl = { rejectUnauthorized: false };
+  const resolved = resolveDbSsl('postgres', connectionString, !!ssl);
+  if (resolved.ssl !== undefined) {
+    clientOptions.ssl = resolved.ssl;
   }
   installPostgresJsonTextParsers();
   const client = new pg.Client(clientOptions);
