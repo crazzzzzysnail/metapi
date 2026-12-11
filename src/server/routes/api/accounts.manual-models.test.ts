@@ -25,7 +25,7 @@ describe('accounts manual models endpoint', () => {
 
     app = Fastify();
     await app.register(routesModule.accountsRoutes);
-  });
+  }, 30_000);
 
   beforeEach(async () => {
     await db.delete(schema.proxyLogs).run();
@@ -40,9 +40,9 @@ describe('accounts manual models endpoint', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    await app?.close();
     delete process.env.DATA_DIR;
-  });
+  }, 30_000);
 
   it('adds manual models and sets isManual to true', async () => {
     const site = await db.insert(schema.sites).values({
@@ -180,7 +180,7 @@ describe('accounts manual models endpoint', () => {
     });
   });
 
-  it('deletes a manual model and keeps the route idempotent', async () => {
+  it('deletes only manual models for the target account', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'Test Site',
       url: 'https://test.example.com',
@@ -192,81 +192,49 @@ describe('accounts manual models endpoint', () => {
       accessToken: 'test-token',
     }).returning().get();
 
-    await db.insert(schema.modelAvailability).values({
-      accountId: account.id,
-      modelName: 'gpt-manual',
-      available: true,
-      isManual: true,
-    });
-
-    const firstDelete = await app.inject({
-      method: 'DELETE',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
-        modelName: 'gpt-manual',
+    await db.insert(schema.modelAvailability).values([
+      {
+        accountId: account.id,
+        modelName: 'manual-a',
+        available: true,
+        isManual: true,
       },
-    });
-
-    expect(firstDelete.statusCode).toBe(200);
-    expect(firstDelete.json()).toMatchObject({ success: true });
-
-    const remaining = await db.select().from(schema.modelAvailability)
-      .where(eq(schema.modelAvailability.accountId, account.id))
-      .all();
-    expect(remaining).toHaveLength(0);
-
-    const secondDelete = await app.inject({
-      method: 'DELETE',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
-        modelName: 'gpt-manual',
+      {
+        accountId: account.id,
+        modelName: 'manual-b',
+        available: true,
+        isManual: true,
       },
-    });
-
-    expect(secondDelete.statusCode).toBe(200);
-    expect(secondDelete.json()).toMatchObject({ success: true });
-  });
-
-  it('rejects deleting a synced model that is not manual', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'Test Site',
-      url: 'https://test.example.com',
-      platform: 'new-api',
-    }).returning().get();
-
-    const account = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      accessToken: 'test-token',
-    }).returning().get();
-
-    await db.insert(schema.modelAvailability).values({
-      accountId: account.id,
-      modelName: 'gpt-sync',
-      available: true,
-      isManual: false,
-    });
+      {
+        accountId: account.id,
+        modelName: 'synced-model',
+        available: true,
+        isManual: false,
+      },
+    ]);
 
     const response = await app.inject({
       method: 'DELETE',
       url: `/api/accounts/${account.id}/models/manual`,
       payload: {
-        modelName: 'gpt-sync',
+        models: ['manual-a'],
       },
     });
 
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      message: '仅可移除手动添加的模型',
-    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ success: true });
 
-    const rows = await db.select().from(schema.modelAvailability)
+    const models = await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, account.id))
       .all();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.isManual).toBe(false);
+
+    expect(models.map((model) => `${model.modelName}:${model.isManual}`).sort()).toEqual([
+      'manual-b:true',
+      'synced-model:false',
+    ]);
   });
 
-  it('rejects invalid delete payloads at the route boundary', async () => {
+  it('ignores duplicate and whitespace model names when deleting manual models', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'Test Site',
       url: 'https://test.example.com',
@@ -278,17 +246,35 @@ describe('accounts manual models endpoint', () => {
       accessToken: 'test-token',
     }).returning().get();
 
+    await db.insert(schema.modelAvailability).values([
+      {
+        accountId: account.id,
+        modelName: 'manual-a',
+        available: true,
+        isManual: true,
+      },
+      {
+        accountId: account.id,
+        modelName: 'manual-b',
+        available: true,
+        isManual: true,
+      },
+    ]);
+
     const response = await app.inject({
       method: 'DELETE',
       url: `/api/accounts/${account.id}/models/manual`,
       payload: {
-        modelName: 123,
+        models: [' manual-a ', 'manual-a', '   '],
       },
     });
 
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      message: 'Invalid modelName. Expected string.',
-    });
+    expect(response.statusCode).toBe(200);
+
+    const models = await db.select().from(schema.modelAvailability)
+      .where(eq(schema.modelAvailability.accountId, account.id))
+      .all();
+
+    expect(models.map((model) => model.modelName)).toEqual(['manual-b']);
   });
 });

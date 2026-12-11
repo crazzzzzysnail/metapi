@@ -15,6 +15,7 @@ export type SiteForm = {
   name: string;
   url: string;
   externalCheckinUrl: string;
+  checkinPreset: string;
   platform: string;
   proxyUrl: string;
   /** 引用的代理池条目 id；null=未选择。与 proxyUrl/useSystemProxy 三格共存 */
@@ -22,7 +23,9 @@ export type SiteForm = {
   useSystemProxy: boolean;
   apiEndpoints: SiteApiEndpointField[];
   customHeaders: SiteCustomHeaderField[];
+  customHeadersOverrideRequestHeaders: boolean;
   globalWeight: string;
+  maxConcurrency: string;
 };
 
 export type SiteEditorState =
@@ -33,6 +36,7 @@ export type SiteSavePayload = {
   name: string;
   url: string;
   externalCheckinUrl: string;
+  checkinPreset?: string;
   platform: string;
   initializationPresetId?: string | null;
   proxyUrl: string;
@@ -44,7 +48,9 @@ export type SiteSavePayload = {
     sortOrder: number;
   }>;
   customHeaders: string;
+  customHeadersOverrideRequestHeaders: boolean;
   globalWeight: number;
+  maxConcurrency?: number;
   postRefreshProbeEnabled?: boolean;
   postRefreshProbeModel?: string;
   postRefreshProbeScope?: 'single' | 'all';
@@ -77,13 +83,16 @@ export function emptySiteForm(): SiteForm {
     name: '',
     url: '',
     externalCheckinUrl: '',
+    checkinPreset: 'auto',
     platform: '',
     proxyUrl: '',
     proxyId: null,
     useSystemProxy: false,
     apiEndpoints: [emptySiteApiEndpoint()],
     customHeaders: [emptySiteCustomHeader()],
+    customHeadersOverrideRequestHeaders: false,
     globalWeight: '1',
+    maxConcurrency: '0',
   };
 }
 
@@ -141,11 +150,13 @@ function parseApiEndpointsForEditor(raw: unknown): SiteApiEndpointField[] {
   return ensureSiteApiEndpointRows(rows);
 }
 
-export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | 'customHeaders' | 'globalWeight' | 'externalCheckinUrl' | 'proxyUrl' | 'proxyId' | 'useSystemProxy'>> & {
+export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | 'customHeaders' | 'customHeadersOverrideRequestHeaders' | 'globalWeight' | 'externalCheckinUrl' | 'checkinPreset' | 'proxyUrl' | 'proxyId' | 'useSystemProxy' | 'maxConcurrency'>> & {
   externalCheckinUrl?: string | null;
+  checkinPreset?: string | null;
   proxyUrl?: string | null;
   proxyId?: number | null;
   useSystemProxy?: boolean | null;
+  customHeadersOverrideRequestHeaders?: boolean | null;
   apiEndpoints?: Array<{
     url?: string | null;
     enabled?: boolean | null;
@@ -154,6 +165,7 @@ export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | '
   }> | null;
   customHeaders?: string | null;
   globalWeight?: number | string | null;
+  maxConcurrency?: number | string | null;
 }): SiteForm {
   const globalWeightRaw = Number(site.globalWeight);
   const globalWeight = Number.isFinite(globalWeightRaw) && globalWeightRaw > 0 ? String(globalWeightRaw) : '1';
@@ -161,13 +173,19 @@ export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | '
     name: site.name ?? '',
     url: site.url ?? '',
     externalCheckinUrl: site.externalCheckinUrl ?? '',
+    checkinPreset: site.checkinPreset ?? 'auto',
     platform: site.platform ?? '',
     proxyUrl: site.proxyUrl ?? '',
     proxyId: normalizeSiteProxyId(site.proxyId),
     useSystemProxy: !!site.useSystemProxy,
     apiEndpoints: parseApiEndpointsForEditor(site.apiEndpoints),
     customHeaders: parseCustomHeadersForEditor(site.customHeaders),
+    customHeadersOverrideRequestHeaders: !!site.customHeadersOverrideRequestHeaders,
     globalWeight,
+    // 站点表中的 0 代表不限并发，表单始终以非负整数文本编辑。
+    maxConcurrency: Number.isSafeInteger(Number(site.maxConcurrency)) && Number(site.maxConcurrency) >= 0
+      ? String(Math.trunc(Number(site.maxConcurrency)))
+      : '0',
   };
 }
 

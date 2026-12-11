@@ -12,11 +12,14 @@ const siteCreatePayloadSchema = z.object({
   proxyId: unknownField,
   useSystemProxy: unknownField,
   customHeaders: unknownField,
+  customHeadersOverrideRequestHeaders: unknownField,
   externalCheckinUrl: unknownField,
+  checkinPreset: unknownField,
   status: unknownField,
   isPinned: unknownField,
   sortOrder: unknownField,
   globalWeight: unknownField,
+  maxConcurrency: unknownField,
 }).passthrough();
 
 const siteUpdatePayloadSchema = z.object({
@@ -27,11 +30,14 @@ const siteUpdatePayloadSchema = z.object({
   proxyId: unknownField,
   useSystemProxy: unknownField,
   customHeaders: unknownField,
+  customHeadersOverrideRequestHeaders: unknownField,
   externalCheckinUrl: unknownField,
+  checkinPreset: unknownField,
   status: unknownField,
   isPinned: unknownField,
   sortOrder: unknownField,
   globalWeight: unknownField,
+  maxConcurrency: unknownField,
 }).passthrough();
 
 const siteBatchPayloadSchema = z.object({

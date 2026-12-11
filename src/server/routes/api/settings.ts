@@ -47,6 +47,7 @@ import { normalizeSiteProxyUrl } from '../../services/siteProxy.js';
 import { testProxyConnectivity } from '../../services/proxyConnectivityTest.js';
 import { applyLegacySystemProxyUrl } from '../../services/proxyPoolService.js';
 import { redactProxyUrl } from '../../../shared/proxyUrlRedaction.js';
+import { invalidateSiteProxyCache, withExplicitProxyRequestInit } from '../../services/siteProxy.js';
 import { performFactoryReset } from '../../services/factoryResetService.js';
 import { normalizeLogCleanupRetentionDays } from '../../shared/logCleanupRetentionDays.js';
 import { stopProxyLogRetentionService } from '../../services/proxyLogRetentionService.js';
@@ -839,7 +840,7 @@ function buildRuntimeDatabaseState(saved: RuntimeDatabaseConfig | null) {
 export async function settingsRoutes(app: FastifyInstance) {
   await app.get('/api/settings/runtime', async (request) => {
     const currentAdminIp = getRequestClientIp(request);
-    return await getRuntimeSettingsResponse(currentAdminIp);
+return await getRuntimeSettingsResponse(currentAdminIp);
   });
 
   app.get('/api/settings/brand-list', async () => {

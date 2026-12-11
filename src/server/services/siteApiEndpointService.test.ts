@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asc, eq } from 'drizzle-orm';
+import { resetProxyChannelCoordinatorState } from './proxyChannelCoordinator.js';
 
 type DbModule = typeof import('../db/index.js');
 type SiteApiEndpointServiceModule = typeof import('./siteApiEndpointService.js');
@@ -15,6 +16,7 @@ describe('siteApiEndpointService', () => {
   let recordSiteApiEndpointSuccess: SiteApiEndpointServiceModule['recordSiteApiEndpointSuccess'];
   let runWithSiteApiEndpointPool: SiteApiEndpointServiceModule['runWithSiteApiEndpointPool'];
   let SiteApiEndpointSkipError: SiteApiEndpointServiceModule['SiteApiEndpointSkipError'];
+  let normalizeSiteApiEndpointBaseUrl: SiteApiEndpointServiceModule['normalizeSiteApiEndpointBaseUrl'];
   let dataDir = '';
 
   beforeAll(async () => {
@@ -32,15 +34,27 @@ describe('siteApiEndpointService', () => {
     recordSiteApiEndpointSuccess = serviceModule.recordSiteApiEndpointSuccess;
     runWithSiteApiEndpointPool = serviceModule.runWithSiteApiEndpointPool;
     SiteApiEndpointSkipError = serviceModule.SiteApiEndpointSkipError;
+    normalizeSiteApiEndpointBaseUrl = serviceModule.normalizeSiteApiEndpointBaseUrl;
   });
 
   beforeEach(async () => {
+    resetProxyChannelCoordinatorState();
     await db.delete(schema.siteApiEndpoints).run();
     await db.delete(schema.sites).run();
   });
 
   afterAll(() => {
     delete process.env.DATA_DIR;
+  });
+
+  it('normalizes valid and invalid endpoint URLs with long slash runs in linear time', () => {
+    const middle = '/'.repeat(100_000);
+    const valid = `https://example.com/${middle}v1`;
+    const invalid = `invalid host ${middle}v1`;
+    expect(normalizeSiteApiEndpointBaseUrl(` ${valid}///?key=value#fragment `)).toBe(valid);
+    expect(normalizeSiteApiEndpointBaseUrl(` ${invalid}/// `)).toBe(invalid);
+    expect(normalizeSiteApiEndpointBaseUrl(' https://example.com/v1///?key=value#fragment ')).toBe('https://example.com/v1');
+    expect(normalizeSiteApiEndpointBaseUrl('////')).toBe('');
   });
 
   it('returns a synthetic site-url fallback when the site has no configured api endpoints', async () => {
@@ -419,5 +433,69 @@ describe('siteApiEndpointService', () => {
       lastSelectedAt: '2026-03-31T12:01:00.000Z',
       lastFailureReason: null,
     });
+  });
+
+  it('holds the site lease until a streamed response is consumed', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'concurrency-site',
+      url: 'https://panel.example.com',
+      platform: 'new-api',
+      status: 'active',
+      maxConcurrency: 1,
+    }).returning().get();
+
+    const first = await (await import('./siteApiEndpointService.js')).runWithSiteApiEndpointPool(
+      site,
+      async () => ({ upstream: new Response('first') }),
+    );
+    let secondSettled = false;
+    const secondPromise = (await import('./siteApiEndpointService.js')).runWithSiteApiEndpointPool(
+      site,
+      async () => ({ upstream: new Response('second') }),
+    ).then((result) => {
+      secondSettled = true;
+      return result;
+    });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(secondSettled).toBe(false);
+    await (first as { upstream: Response }).upstream.text();
+    const second = await secondPromise;
+    expect(await (second as { upstream: Response }).upstream.text()).toBe('second');
+  });
+
+  it('releases the site lease when a streamed response is cancelled', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'cancelled-stream-site',
+      url: 'https://panel.example.com',
+      platform: 'new-api',
+      status: 'active',
+      maxConcurrency: 1,
+    }).returning().get();
+
+    const first = await (await import('./siteApiEndpointService.js')).runWithSiteApiEndpointPool(
+      site,
+      async () => ({
+        upstream: new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('first'));
+          },
+        })),
+      }),
+    );
+    let secondSettled = false;
+    const secondPromise = (await import('./siteApiEndpointService.js')).runWithSiteApiEndpointPool(
+      site,
+      async () => ({ upstream: new Response('second') }),
+    ).then((result) => {
+      secondSettled = true;
+      return result;
+    });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(secondSettled).toBe(false);
+    await (first as { upstream: Response }).upstream.body?.cancel('client disconnected');
+    const second = await secondPromise;
+    expect(await (second as { upstream: Response }).upstream.text()).toBe('second');
   });
 });

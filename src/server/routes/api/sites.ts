@@ -1,7 +1,6 @@
 import { FastifyInstance, FastifyReply } from 'fastify';
 import { db, schema } from '../../db/index.js';
-import { getInsertedRowId } from '../../db/insertHelpers.js';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { detectSite } from '../../services/siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from '../../services/siteProxy.js';
 import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
@@ -15,24 +14,24 @@ import {
   parseSiteDisabledModelsPayload,
   parseSiteUpdatePayload,
 } from '../../contracts/siteRoutePayloads.js';
-import { getSiteInitializationPreset } from '../../../shared/siteInitializationPresets.js';
-import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
-import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
 import { probeSiteModels } from '../../services/modelService.js';
 import { normalizePerfMetricsCapabilityInput } from '../../services/perfMetricsCapability.js';
 import { proxyPoolIdExists } from '../../services/proxyPoolService.js';
+import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
+import { listCheckinPresets } from '../../services/checkinPresets/index.js';
+import { deleteSiteConfiguration, invalidateSiteCaches } from '../../services/siteConfigurationService.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
   try { raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ }
 }
 
-function normalizeSiteStatus(input: unknown): 'active' | 'disabled' | null {
-  if (input === undefined || input === null) return null;
-  if (typeof input !== 'string') return null;
-  const status = input.trim().toLowerCase();
-  if (status === 'active' || status === 'disabled') return status;
-  return null;
-}
+const siteConfigurationErrorStatus = {
+  invalid: 400,
+  'not-found': 404,
+  conflict: 409,
+  undetected: 200,
+  'create-failed': 500,
+} as const;
 
 function normalizePinnedFlag(input: unknown): boolean | null {
   if (input === undefined || input === null) return null;
@@ -387,65 +386,11 @@ function aggregateSiteSubscription(
   };
 }
 
+function parseSiteId(value: string): number {
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : Number.NaN;
+}
+
 export async function sitesRoutes(app: FastifyInstance) {
-  function invalidateSiteCaches() {
-    invalidateSiteProxyCache();
-    invalidateTokenRouterCache();
-  }
-
-  async function applySiteStatusSideEffects(
-    siteId: number,
-    existingSiteName: string,
-    normalizedStatus: 'active' | 'disabled',
-  ) {
-    const now = new Date().toISOString();
-    if (normalizedStatus === 'disabled') {
-      await db.update(schema.accounts)
-        .set({ status: 'disabled', updatedAt: now })
-        .where(eq(schema.accounts.siteId, siteId))
-        .run();
-
-      try {
-        const createdAt = formatUtcSqlDateTime(new Date());
-        await db.insert(schema.events).values({
-          type: 'status',
-          title: '站点已禁用',
-          message: `${existingSiteName} 已禁用，关联账号已全部置为禁用`,
-          level: 'warning',
-          relatedId: siteId,
-          relatedType: 'site',
-          createdAt,
-        }).run();
-      } catch { }
-      return;
-    }
-
-    await db.update(schema.accounts)
-      .set({ status: 'active', updatedAt: now })
-      .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'disabled')))
-      .run();
-
-    try {
-      const createdAt = formatUtcSqlDateTime(new Date());
-      await db.insert(schema.events).values({
-        type: 'status',
-        title: '站点已启用',
-        message: `${existingSiteName} 已启用，关联禁用账号已恢复为活跃`,
-        level: 'info',
-        relatedId: siteId,
-        relatedType: 'site',
-        createdAt,
-      }).run();
-    } catch { }
-  }
-
-  function normalizeBatchIds(input: unknown): number[] {
-    if (!Array.isArray(input)) return [];
-    return input
-      .map((item) => Number.parseInt(String(item), 10))
-      .filter((id) => Number.isFinite(id) && id > 0);
-  }
-
   // List all sites
   app.get('/api/sites', async () => {
     const siteRows = await db.select().from(schema.sites).all();
@@ -674,6 +619,28 @@ export async function sitesRoutes(app: FastifyInstance) {
     };
   });
 
+  app.get('/api/sites/checkin-presets', async () => listCheckinPresets());
+
+  app.post<{ Params: { id: string } }>('/api/sites/:id/checkin-detect', async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ error: '站点编号无效' });
+    const result = await detectSiteCheckin(id, { force: true });
+    if (!result.success) return reply.code(result.statusCode).send({ error: result.error });
+    return result.detection;
+  });
+
+  app.get<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid site id' });
+    }
+    const site = await loadSiteWithApiEndpoints(id);
+    if (!site) {
+      return reply.code(404).send({ error: 'Site not found' });
+    }
+    return site;
+  });
+
   // Add a site
   app.post<{ Body: unknown }>('/api/sites', async (request, reply) => {
     const parsedBody = parseSiteCreatePayload(request.body);
@@ -695,6 +662,9 @@ export async function sitesRoutes(app: FastifyInstance) {
       isPinned,
       sortOrder,
       globalWeight,
+      checkinPreset,
+      customHeadersOverrideRequestHeaders,
+      maxConcurrency,
       apiEndpoints,
     } = createBody;
     const normalizedStatus = normalizeSiteStatus(status);
@@ -732,6 +702,16 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (globalWeight !== undefined && normalizedGlobalWeight === null) {
       return reply.code(400).send({ error: 'Invalid globalWeight value. Expected a positive number.' });
     }
+    const normalizedCheckinPreset = checkinPreset === undefined ? 'auto' : (String(checkinPreset).trim() || 'auto');
+    const normalizedCustomHeadersOverride = normalizePinnedFlag(customHeadersOverrideRequestHeaders);
+    if (customHeadersOverrideRequestHeaders !== undefined && normalizedCustomHeadersOverride === null) {
+      return reply.code(400).send({ error: 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.' });
+    }
+    const parsedMaxConcurrency = Number(maxConcurrency);
+    if (maxConcurrency !== undefined && (!Number.isFinite(parsedMaxConcurrency) || parsedMaxConcurrency < 0)) {
+      return reply.code(400).send({ error: 'Invalid maxConcurrency value. Expected non-negative integer.' });
+    }
+    const normalizedMaxConcurrency = maxConcurrency === undefined ? 0 : Math.min(100000, Math.trunc(parsedMaxConcurrency));
     const normalizedCustomHeaders = parseSiteCustomHeadersInput(customHeaders);
     if (!normalizedCustomHeaders.valid) {
       return reply.code(400).send({ error: normalizedCustomHeaders.error || 'Invalid customHeaders.' });
@@ -791,6 +771,9 @@ export async function sitesRoutes(app: FastifyInstance) {
           isPinned: normalizedPinned ?? false,
           sortOrder: normalizedSortOrder ?? (maxSortOrder + 1),
           globalWeight: normalizedGlobalWeight ?? 1,
+          checkinPreset: normalizedCheckinPreset,
+          customHeadersOverrideRequestHeaders: normalizedCustomHeadersOverride ?? false,
+          maxConcurrency: normalizedMaxConcurrency,
         }).run();
         const siteId = getInsertedRowId(siteInsert);
         if (siteId && normalizedApiEndpoints.present && normalizedApiEndpoints.apiEndpoints.length > 0) {
@@ -930,6 +913,23 @@ export async function sitesRoutes(app: FastifyInstance) {
       const ms = Number(anyBody.postRefreshProbeLatencyThresholdMs);
       updates.postRefreshProbeLatencyThresholdMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 0;
     }
+    if (anyBody.checkinPreset !== undefined) {
+      updates.checkinPreset = String(anyBody.checkinPreset).trim() || 'auto';
+    }
+    if (anyBody.customHeadersOverrideRequestHeaders !== undefined) {
+      const value = normalizePinnedFlag(anyBody.customHeadersOverrideRequestHeaders);
+      if (value === null) {
+        return reply.code(400).send({ error: 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.' });
+      }
+      updates.customHeadersOverrideRequestHeaders = value;
+    }
+    if (anyBody.maxConcurrency !== undefined) {
+      const parsed = Number(anyBody.maxConcurrency);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return reply.code(400).send({ error: 'Invalid maxConcurrency value. Expected non-negative integer.' });
+      }
+      updates.maxConcurrency = Math.min(100000, Math.trunc(parsed));
+    }
     updates.updatedAt = new Date().toISOString();
     try {
       await db.transaction(async (tx) => {
@@ -983,10 +983,10 @@ export async function sitesRoutes(app: FastifyInstance) {
   });
 
   // Delete a site
-  app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request) => {
-    const id = parseInt(request.params.id);
-    await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
-    invalidateSiteCaches();
+  app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    await deleteSiteConfiguration(id);
     return { success: true };
   });
 
@@ -996,8 +996,8 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: parsedBody.error });
     }
 
-    const ids = normalizeBatchIds(parsedBody.data.ids);
-    const action = String(parsedBody.data.action || '').trim();
+    const ids = parsedBody.data.ids ?? [];
+    const action = (parsedBody.data.action ?? '').trim();
     if (ids.length === 0) {
       return reply.code(400).send({ message: 'ids is required' });
     }
@@ -1096,7 +1096,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Get disabled models for a site
   app.get<{ Params: { id: string } }>('/api/sites/:id/disabled-models', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1107,7 +1108,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     const rows = await db.select({ modelName: schema.siteDisabledModels.modelName })
       .from(schema.siteDisabledModels)
       .where(eq(schema.siteDisabledModels.siteId, id))
-      .all();
+      .all() as SiteModelNameRow[];
     return { siteId: id, models: rows.map((r) => r.modelName) };
   });
 
@@ -1118,7 +1119,8 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsedBody.error });
     }
 
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1152,7 +1154,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Get all discovered models for a site (from model_availability and token_model_availability)
   app.get<{ Params: { id: string } }>('/api/sites/:id/available-models', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1171,7 +1174,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           eq(schema.modelAvailability.available, true),
         ),
       )
-      .all();
+      .all() as SiteModelNameRow[];
 
     // Get models from token_model_availability (token-level)
     const tokenModels = await db.select({ modelName: schema.tokenModelAvailability.modelName })
@@ -1184,7 +1187,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           eq(schema.tokenModelAvailability.available, true),
         ),
       )
-      .all();
+      .all() as SiteModelNameRow[];
 
     const models = Array.from(new Set([
       ...accountModels.map((r) => r.modelName.trim()),
@@ -1196,7 +1199,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Manually probe site models now (one-shot JSON)
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/probe-now', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1216,6 +1220,8 @@ export async function sitesRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string }; Querystring: { scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
     '/api/sites/:id/probe-stream',
     async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -1223,12 +1229,6 @@ export async function sitesRoutes(app: FastifyInstance) {
         'Connection': 'keep-alive',
       });
 
-      const id = parseInt(request.params.id);
-      if (Number.isNaN(id)) {
-        sseWrite(reply.raw, 'error', { message: 'Invalid site id' });
-        reply.raw.end();
-        return;
-      }
 
       const q = request.query;
       const scope = q.scope === 'all' ? 'all' : q.scope === 'single' ? 'single' : undefined;

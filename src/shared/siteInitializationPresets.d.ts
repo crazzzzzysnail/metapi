@@ -11,7 +11,10 @@ export type SiteInitializationPresetId =
   | 'minimax-claude'
   | 'modelscope-openai'
   | 'modelscope-claude'
-  | 'doubao-coding-openai';
+  | 'doubao-coding-openai'
+  | 'orcarouter-openai'
+  | 'infistar-openai'
+  | 'cheaperinference-openai';
 export type SiteInitializationPreset = {
   id: SiteInitializationPresetId;
   label: string;
