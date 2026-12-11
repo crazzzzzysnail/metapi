@@ -19,7 +19,7 @@ import { normalizePerfMetricsCapabilityInput } from '../../services/perfMetricsC
 import { proxyPoolIdExists } from '../../services/proxyPoolService.js';
 import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
-import { listCheckinPresets } from '../../services/checkinPresets/index.js';
+import { listCheckinPresets, parseCheckinDetection } from '../../services/checkinPresets/index.js';
 import { batchUpdateSiteConfigurations, createSiteConfiguration, deleteSiteConfiguration, invalidateSiteCaches, updateSiteConfiguration } from '../../services/siteConfigurationService.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
@@ -263,10 +263,11 @@ async function loadSiteApiEndpointsBySiteIds(siteIds: number[]) {
   return bySiteId;
 }
 
-async function attachSiteApiEndpoints<T extends { id: number }>(siteRows: T[]) {
+async function attachSiteApiEndpoints<T extends { id: number; platform?: string; checkinDetection?: unknown }>(siteRows: T[]) {
   const bySiteId = await loadSiteApiEndpointsBySiteIds(siteRows.map((row) => row.id));
   return siteRows.map((row) => ({
     ...row,
+    checkinDetection: parseCheckinDetection(row.checkinDetection, typeof row.platform === 'string' ? row.platform : ''),
     apiEndpoints: bySiteId.get(row.id) || [],
   }));
 }
