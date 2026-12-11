@@ -1675,6 +1675,7 @@ export async function tokensRoutes(app: FastifyInstance) {
         removedRoutes: modelPatternChanged ? [{
           modelPattern: existingRoute.modelPattern,
           routeMode: existingRoute.routeMode,
+          enabled: existingRoute.enabled,
         }] : [],
       });
     }
@@ -1700,6 +1701,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       removedRoutes: existingRoute ? [{
         modelPattern: existingRoute.modelPattern,
         routeMode: existingRoute.routeMode,
+        enabled: existingRoute.enabled,
       }] : [],
     });
     invalidateTokenRouterCache();
@@ -1918,7 +1920,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       ? await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, channel.routeId)).get()
       : null;
     await db.delete(schema.routeChannels).where(eq(schema.routeChannels.id, channelId)).run();
-    let removedRoute: { modelPattern: string; routeMode?: string | null } | null = null;
+    let removedRoute: { modelPattern: string; routeMode?: string | null; enabled?: boolean } | null = null;
     if (channel) {
       if (route && isAutoManagedExactRoute(route)) {
         const remainingChannel = await db.select({ id: schema.routeChannels.id })
@@ -1932,6 +1934,7 @@ export async function tokensRoutes(app: FastifyInstance) {
           removedRoute = {
             modelPattern: route.modelPattern,
             routeMode: route.routeMode,
+            enabled: route.enabled,
           };
         }
       }
