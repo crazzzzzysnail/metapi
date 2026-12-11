@@ -290,7 +290,7 @@ function buildDefaultUpstreamUrl(siteUrl: string, requestPath: string): string {
     // Native Gemini fallbacks use /v1beta/models even when the configured
     // compatibility base is /v1beta/openai. Remove only that known suffix so
     // the request is not sent to /v1beta/openai/v1beta/models.
-    const nativeGeminiPath = /^\/(v\d+(?:beta)?)\/models(?:\/|$)/i.test(path);
+    const nativeGeminiPath = /^\/v1beta\/models(?:\/|$)/i.test(path);
     if (nativeGeminiPath) {
       const compatibilitySuffix = basePath.match(/\/(?:api\/)?v\d+(?:beta)?\/openai$/i);
       if (compatibilitySuffix?.index !== undefined) {
