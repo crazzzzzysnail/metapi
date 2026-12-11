@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, isNull, lt, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertRowIfAbsent } from '../db/dialectUpsert.js';
 import { extractRuntimeHealth } from './accountHealthService.js';

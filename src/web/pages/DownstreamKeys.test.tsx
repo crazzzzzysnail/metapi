@@ -978,7 +978,7 @@ describe('DownstreamKeys page', () => {
       expect(apiMock.createDownstreamApiKey).toHaveBeenCalledWith(expect.objectContaining({
         name: 'invert-key',
         key: 'sk-invert-key-0319',
-        supportedModels: ['claude-opus-4-6'],
+        supportedModels: ['claude-opus-4-6', 'gpt-4.1-mini'],
         allowedRouteIds: [11, 13],
       }));
     } finally {
