@@ -111,10 +111,6 @@ export function getRequestClientIp(request: FastifyRequest): string {
   return extractClientIp(request.socket?.remoteAddress ?? request.ip, request.headers['x-forwarded-for']);
 }
 
-export function getRequestClientIp(request: FastifyRequest): string {
-  return extractClientIp(request.socket?.remoteAddress ?? request.ip, request.headers['x-forwarded-for']);
-}
-
 export async function authMiddleware(request: FastifyRequest, reply: FastifyReply) {
   const clientIp = getRequestClientIp(request);
   if (!isIpAllowed(clientIp, config.adminIpAllowlist)) {

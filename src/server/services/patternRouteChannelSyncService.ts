@@ -10,7 +10,7 @@ import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 
-type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'delete'>;
+type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'delete' | 'update'>;
 
 const MODEL_EXCLUSIONS_SETTING_KEY = 'token_route_deleted_model_exclusions_v1';
 

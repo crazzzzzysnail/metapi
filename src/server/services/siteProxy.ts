@@ -38,6 +38,7 @@ type SiteProxyRow = {
 type SiteProxyQueryRow = {
   siteUrl: string;
   proxyUrl: string | null;
+  proxyId: number | null;
   useSystemProxy: boolean | null;
   customHeaders: unknown;
   customHeadersOverrideRequestHeaders: boolean | null;

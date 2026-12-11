@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyReply } from 'fastify';
 import { db, schema } from '../../db/index.js';
-import { and, eq } from 'drizzle-orm';
+import { getInsertedRowId } from '../../db/insertHelpers.js';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { detectSite } from '../../services/siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from '../../services/siteProxy.js';
 import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
@@ -17,6 +18,9 @@ import {
 import { probeSiteModels } from '../../services/modelService.js';
 import { normalizePerfMetricsCapabilityInput } from '../../services/perfMetricsCapability.js';
 import { proxyPoolIdExists } from '../../services/proxyPoolService.js';
+import { getSiteInitializationPreset } from '../../../shared/siteInitializationPresets.js';
+import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
+import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
 import { listCheckinPresets } from '../../services/checkinPresets/index.js';
 import { deleteSiteConfiguration, invalidateSiteCaches } from '../../services/siteConfigurationService.js';
@@ -32,6 +36,16 @@ const siteConfigurationErrorStatus = {
   undetected: 200,
   'create-failed': 500,
 } as const;
+
+type SiteModelNameRow = { modelName: string };
+
+function normalizeSiteStatus(input: unknown): 'active' | 'disabled' | null {
+  if (input === undefined || input === null) return null;
+  if (typeof input !== 'string') return null;
+  const status = input.trim().toLowerCase();
+  if (status === 'active' || status === 'disabled') return status;
+  return null;
+}
 
 function normalizePinnedFlag(input: unknown): boolean | null {
   if (input === undefined || input === null) return null;
@@ -391,6 +405,52 @@ function parseSiteId(value: string): number {
 }
 
 export async function sitesRoutes(app: FastifyInstance) {
+  async function applySiteStatusSideEffects(
+    siteId: number,
+    existingSiteName: string,
+    normalizedStatus: 'active' | 'disabled',
+  ) {
+    const now = new Date().toISOString();
+    if (normalizedStatus === 'disabled') {
+      await db.update(schema.accounts)
+        .set({ status: 'disabled', updatedAt: now })
+        .where(eq(schema.accounts.siteId, siteId))
+        .run();
+
+      try {
+        const createdAt = formatUtcSqlDateTime(new Date());
+        await db.insert(schema.events).values({
+          type: 'status',
+          title: '站点已禁用',
+          message: `${existingSiteName} 已禁用，关联账号已全部置为禁用`,
+          level: 'warning',
+          relatedId: siteId,
+          relatedType: 'site',
+          createdAt,
+        }).run();
+      } catch { }
+      return;
+    }
+
+    await db.update(schema.accounts)
+      .set({ status: 'active', updatedAt: now })
+      .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'disabled')))
+      .run();
+
+    try {
+      const createdAt = formatUtcSqlDateTime(new Date());
+      await db.insert(schema.events).values({
+        type: 'status',
+        title: '站点已启用',
+        message: `${existingSiteName} 已启用，关联禁用账号已恢复为活跃`,
+        level: 'info',
+        relatedId: siteId,
+        relatedType: 'site',
+        createdAt,
+      }).run();
+    } catch { }
+  }
+
   // List all sites
   app.get('/api/sites', async () => {
     const siteRows = await db.select().from(schema.sites).all();
