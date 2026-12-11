@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isUpdateTaskId, parseReleaseVersion } from './update-contract.mjs';
 
@@ -133,7 +133,7 @@ export function readPending(runtime) {
     try {
       const stats = lstatSync(path);
       if (stats.isSymbolicLink() && !existsSync(path)) {
-        rmSync(path, { force: true });
+        unlinkSync(path);
         return null;
       }
     } catch (error) {
