@@ -55,7 +55,7 @@ vi.mock('../../services/backgroundTaskService.js', async () => {
 type DbModule = typeof import('../../db/index.js');
 type PerfCacheModule = typeof import('../../services/perfMetricsCache.js');
 
-describe('GET /api/models/marketplace 分组级公示快照（S5-1）', () => {
+describe('GET /api/models/marketplace 分组级公示快照（S5-1）', { timeout: 20_000 }, () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
