@@ -1,3 +1,7 @@
-CREATE TABLE IF NOT EXISTS `proxy_pool` (`id` INT AUTO_INCREMENT NOT NULL PRIMARY KEY, `name` TEXT NOT NULL, `url` TEXT NOT NULL, `is_default` BOOLEAN DEFAULT false, `created_at` VARCHAR(191) DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')), `updated_at` VARCHAR(191) DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')));
-ALTER TABLE `sites` ADD COLUMN `proxy_id` INT;
-CREATE INDEX `proxy_pool_default_idx` ON `proxy_pool` (`is_default`);
+ALTER TABLE `checkin_logs` ADD COLUMN `preset_id` TEXT;
+ALTER TABLE `checkin_logs` ADD COLUMN `reward_kind` TEXT;
+ALTER TABLE `checkin_logs` ADD COLUMN `verification_state` TEXT;
+ALTER TABLE `sites` ADD COLUMN `custom_headers_override_request_headers` BOOLEAN DEFAULT false;
+ALTER TABLE `sites` ADD COLUMN `max_concurrency` INT NOT NULL DEFAULT 0;
+ALTER TABLE `sites` ADD COLUMN `checkin_preset` VARCHAR(191) NOT NULL DEFAULT 'auto';
+ALTER TABLE `sites` ADD COLUMN `checkin_detection` TEXT;
