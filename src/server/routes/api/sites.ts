@@ -22,7 +22,7 @@ import { getSiteInitializationPreset } from '../../../shared/siteInitializationP
 import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
 import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
-import { listCheckinPresets } from '../../services/checkinPresets/index.js';
+import { isCheckinPresetSetting, listCheckinPresets, validateCheckinPresetEdit } from '../../services/checkinPresets/index.js';
 import { deleteSiteConfiguration, invalidateSiteCaches } from '../../services/siteConfigurationService.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
@@ -549,8 +549,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // T8.10：计费参数（充值价/标尺）的人工维护与重新探测
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/billing-profile', async (request, reply) => {
-    const id = parseInt(request.params.id);
-    if (Number.isNaN(id)) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
     const site = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     if (!site) return reply.code(404).send({ success: false, message: '站点不存在' });
 
@@ -607,8 +607,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // F8 第 3 期：站点级余额策略（是否计入总余额、该站是否压根没有余额接口）。
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/balance-capability', async (request, reply) => {
-    const id = parseInt(request.params.id);
-    if (Number.isNaN(id)) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
     const site = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     if (!site) return reply.code(404).send({ success: false, message: '站点不存在' });
 
@@ -762,7 +762,13 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (globalWeight !== undefined && normalizedGlobalWeight === null) {
       return reply.code(400).send({ error: 'Invalid globalWeight value. Expected a positive number.' });
     }
-    const normalizedCheckinPreset = checkinPreset === undefined ? 'auto' : (String(checkinPreset).trim() || 'auto');
+    let normalizedCheckinPreset = 'auto';
+    if (checkinPreset !== undefined) {
+      if (typeof checkinPreset !== 'string' || !checkinPreset.trim() || !isCheckinPresetSetting(checkinPreset.trim())) {
+        return reply.code(400).send({ error: 'Invalid checkinPreset. Expected auto, none, or a known preset id.' });
+      }
+      normalizedCheckinPreset = checkinPreset.trim();
+    }
     const normalizedCustomHeadersOverride = normalizePinnedFlag(customHeadersOverrideRequestHeaders);
     if (customHeadersOverrideRequestHeaders !== undefined && normalizedCustomHeadersOverride === null) {
       return reply.code(400).send({ error: 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.' });
@@ -789,7 +795,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
     const existingSites = await db.select().from(schema.sites).all();
     const maxSortOrder = existingSites.reduce((max, site) => Math.max(max, site.sortOrder || 0), -1);
-    const analyzedPrimarySiteUrl = analyzePrimarySiteUrl(url);
+    const namedPreset = normalizedCheckinPreset !== 'auto' && normalizedCheckinPreset !== 'none';
+    const analyzedPrimarySiteUrl = analyzePrimarySiteUrl(url, { preservePath: namedPreset });
     const canonicalUrl = analyzedPrimarySiteUrl.persistedUrl;
     const detectionUrl = analyzedPrimarySiteUrl.canonicalUrl || canonicalUrl;
     const canonicalPlatform = normalizeSitePlatform(platform);
@@ -809,6 +816,9 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
     if (!detectedPlatform) {
       return { error: 'Could not detect platform. Please specify manually.' };
+    }
+    if (!isCheckinPresetSetting(normalizedCheckinPreset, detectedPlatform)) {
+      return reply.code(400).send({ error: 'checkinPreset does not match the selected platform.' });
     }
     const conflictingSite = findExistingSiteBinding(existingSites, detectedPlatform, canonicalUrl);
     if (conflictingSite) {
@@ -871,8 +881,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Update a site
   app.put<{ Params: { id: string }; Body: unknown }>('/api/sites/:id', async (request, reply) => {
-    const id = parseInt(request.params.id);
-    if (Number.isNaN(id)) {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
 
@@ -933,13 +943,25 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
 
     const canonicalPlatform = normalizeSitePlatform(body.platform);
-    const nextUrl = body.url !== undefined ? normalizeCanonicalSiteUrl(body.url) : existingSite.url;
     const nextPlatform = body.platform !== undefined
       ? canonicalPlatform
       : existingSite.platform;
     if (body.platform !== undefined && !nextPlatform) {
       return reply.code(400).send({ error: 'Invalid platform. Expected non-empty string.' });
     }
+    const presetError = validateCheckinPresetEdit(body.checkinPreset, nextPlatform, existingSite);
+    if (presetError) {
+      return reply.code(400).send({
+        error: presetError === 'invalid'
+          ? 'Invalid checkinPreset. Expected auto, none, or a known preset id.'
+          : 'checkinPreset does not match the selected platform.',
+      });
+    }
+    const nextPreset = typeof body.checkinPreset === 'string' ? body.checkinPreset.trim() : existingSite.checkinPreset;
+    const namedPreset = nextPreset !== 'auto' && nextPreset !== 'none';
+    const nextUrl = body.url !== undefined
+      ? analyzePrimarySiteUrl(body.url, { preservePath: namedPreset }).persistedUrl
+      : existingSite.url;
     const siteIdentityChanged = nextUrl !== existingSite.url || nextPlatform !== existingSite.platform;
     if (siteIdentityChanged) {
       const siteRows = await db.select({
@@ -974,7 +996,8 @@ export async function sitesRoutes(app: FastifyInstance) {
       updates.postRefreshProbeLatencyThresholdMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 0;
     }
     if (anyBody.checkinPreset !== undefined) {
-      updates.checkinPreset = String(anyBody.checkinPreset).trim() || 'auto';
+      updates.checkinPreset = nextPreset;
+      updates.checkinDetection = null;
     }
     if (anyBody.customHeadersOverrideRequestHeaders !== undefined) {
       const value = normalizePinnedFlag(anyBody.customHeadersOverrideRequestHeaders);
