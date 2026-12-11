@@ -1,5 +1,6 @@
-import { and, asc, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { and, asc, desc, eq, gte, isNull, lt, ne, or } from 'drizzle-orm';
+import { db, schema } from '../db/index.js';
+import { insertRowIfAbsent } from '../db/dialectUpsert.js';
 import { extractRuntimeHealth } from './accountHealthService.js';
 import { getLocalDayRangeUtc, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
@@ -85,12 +86,12 @@ async function collectWaitingAccounts({ localDay, startUtc, endUtc }: ReturnType
 
 async function claimDailyReminder(day: string): Promise<boolean> {
   const { settings } = schema;
-  const initial = db.insert(settings).values({ key: reminderSettingKey, value: null });
-  if (runtimeDbDialect === 'mysql') {
-    await initial.onDuplicateKeyUpdate({ set: { key: sql`${settings.key}` } }).run();
-  } else {
-    await initial.onConflictDoNothing({ target: settings.key }).run();
-  }
+  const initial = { key: reminderSettingKey, value: null };
+  await insertRowIfAbsent({
+    table: settings,
+    values: initial,
+    conflictColumns: [{ column: settings.key, value: initial.key }],
+  });
 
   // One compare/exchange, independent of the process. Older runs cannot replace a newer date.
   const value = JSON.stringify(day);

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
 import { config } from '../config.js';
@@ -37,7 +38,7 @@ export function getLockReliabilityDetail(): string {
 }
 
 function makeScratchKey(): string {
-  return String(SCRATCH_KEY_BASE + Math.floor(Math.random() * 1_000_000));
+  return BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
 }
 
 async function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {

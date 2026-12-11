@@ -25,13 +25,13 @@ describe('批量栏统一吸顶 CSS 地基', () => {
     const routeBar = ruleBody(css, '.route-batch-bar');
     expect(routeBar).toContain('position: sticky;');
     expect(routeBar).toContain('top: var(--batch-bar-sticky-top);');
-    const inflow = ruleBody(css, '.route-batch-bar\\.is-inflow');
+    const inflow = ruleBody(css, '.route-batch-bar.is-inflow');
     expect(inflow).toContain('position: static;');
     expect(inflow).toContain('z-index: auto;');
   });
 
   it('通道栏默认流式、is-floating 原地吸顶到同一槽位', () => {
-    const floating = ruleBody(css, '.channel-batch-bar\\.is-floating');
+    const floating = ruleBody(css, '.channel-batch-bar.is-floating');
     expect(floating).toContain('position: sticky;');
     expect(floating).toContain('top: var(--batch-bar-sticky-top);');
     expect(floating).toContain('z-index: var(--z-batch-bar);');

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isUpdateTaskId, parseReleaseVersion } from './update-contract.mjs';
 
@@ -128,7 +128,23 @@ export function normalizePending(value) {
 }
 
 export function readPending(runtime) {
-  return withRuntimeFileLock(runtime, 'pending', () => readRuntimeJson(join(runtime, 'pending.json'), normalizePending));
+  return withRuntimeFileLock(runtime, 'pending', () => {
+    const path = join(runtime, 'pending.json');
+    try {
+      const stats = lstatSync(path);
+      if (stats.isSymbolicLink()) {
+        try {
+          realpathSync(path);
+        } catch {
+          rmSync(path, { force: true });
+          return null;
+        }
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    return readRuntimeJson(path, normalizePending);
+  });
 }
 export function writePending(runtime, input) {
   const next = normalizePending(input);

@@ -166,7 +166,7 @@ describe('Settings checkin random delay', () => {
 
       // 说明文案必须传达「偏移只做更晚不做提前」与「仅 Cron 生效」两条关键语义
       expect(collectText(card)).toContain('不做提前');
-      expect(collectText(card)).toContain('间隔签到');
+      expect(collectText(card)).toContain('间隔方式');
     } finally {
       root.unmount();
     }

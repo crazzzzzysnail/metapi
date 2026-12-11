@@ -979,7 +979,7 @@ describe('DownstreamKeys page', () => {
         name: 'invert-key',
         key: 'sk-invert-key-0319',
         supportedModels: ['claude-opus-4-6'],
-        allowedRouteIds: [13],
+        allowedRouteIds: [11, 13],
       }));
     } finally {
       root?.unmount();
