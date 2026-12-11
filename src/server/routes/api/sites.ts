@@ -19,8 +19,8 @@ import { normalizePerfMetricsCapabilityInput } from '../../services/perfMetricsC
 import { proxyPoolIdExists } from '../../services/proxyPoolService.js';
 import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
-import { listCheckinPresets, parseCheckinDetection } from '../../services/checkinPresets/index.js';
-import { batchUpdateSiteConfigurations, createSiteConfiguration, deleteSiteConfiguration, invalidateSiteCaches, updateSiteConfiguration } from '../../services/siteConfigurationService.js';
+import { listCheckinPresets } from '../../services/checkinPresets/index.js';
+import { attachSiteApiEndpoints, batchUpdateSiteConfigurations, batchUpdateSiteSettings, createSiteConfiguration, deleteSiteConfiguration, invalidateSiteCaches, updateSiteBalanceSettings, updateSiteConfiguration } from '../../services/siteConfigurationService.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
   try { raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ }
@@ -261,15 +261,6 @@ async function loadSiteApiEndpointsBySiteIds(siteIds: number[]) {
     bySiteId.set(row.siteId, current);
   }
   return bySiteId;
-}
-
-async function attachSiteApiEndpoints<T extends { id: number; platform?: string; checkinDetection?: unknown }>(siteRows: T[]) {
-  const bySiteId = await loadSiteApiEndpointsBySiteIds(siteRows.map((row) => row.id));
-  return siteRows.map((row) => ({
-    ...row,
-    checkinDetection: parseCheckinDetection(row.checkinDetection, typeof row.platform === 'string' ? row.platform : ''),
-    apiEndpoints: bySiteId.get(row.id) || [],
-  }));
 }
 
 async function loadSiteWithApiEndpoints(siteId: number) {
@@ -591,10 +582,7 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: '未提供任何需要修改的字段' });
     }
 
-    await db.update(schema.sites)
-      .set({ ...updates, updatedAt: new Date().toISOString() })
-      .where(eq(schema.sites.id, id))
-      .run();
+    await updateSiteBalanceSettings(id, updates);
 
     // 排除标记会改仪表盘合计、余额能力会改账号证据，两边快照都得失效
     const { clearSnapshotCache } = await import('../../services/snapshotCacheService.js');
@@ -745,40 +733,12 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: 'No batch settings provided.' });
     }
 
-    const successIds: number[] = [];
-    const failedItems: Array<{ id: number; message: string }> = [];
-
-    for (const id of ids) {
-      const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
-      if (!existingSite) {
-        failedItems.push({ id, message: 'Site not found' });
-        continue;
-      }
-
-      try {
-        const updates: Partial<typeof schema.sites.$inferInsert> = {
-          updatedAt: new Date().toISOString(),
-        };
-        if (normalizedBatchGlobalWeight !== null) updates.globalWeight = normalizedBatchGlobalWeight;
-        if (normalizedBatchProxyUrl.present) updates.proxyUrl = normalizedBatchProxyUrl.proxyUrl;
-        if (normalizedBatchProxyId.present) updates.proxyId = normalizedBatchProxyId.proxyId;
-        if (parsedBody.data.useSystemProxy !== undefined) updates.useSystemProxy = normalizedBatchUseSystemProxy;
-        await db.update(schema.sites)
-          .set(updates)
-          .where(eq(schema.sites.id, id))
-          .run();
-        successIds.push(id);
-      } catch (error: any) {
-        failedItems.push({ id, message: error?.message || 'Batch operation failed' });
-      }
-    }
-
-    invalidateSiteCaches();
-    return {
-      success: true,
-      successIds,
-      failedItems,
-    };
+    const updates: Partial<typeof schema.sites.$inferInsert> = {};
+    if (normalizedBatchGlobalWeight !== null) updates.globalWeight = normalizedBatchGlobalWeight;
+    if (normalizedBatchProxyUrl.present) updates.proxyUrl = normalizedBatchProxyUrl.proxyUrl;
+    if (normalizedBatchProxyId.present) updates.proxyId = normalizedBatchProxyId.proxyId;
+    if (parsedBody.data.useSystemProxy !== undefined) updates.useSystemProxy = normalizedBatchUseSystemProxy;
+    return await batchUpdateSiteSettings(ids, updates);
   });
 
   // Get disabled models for a site

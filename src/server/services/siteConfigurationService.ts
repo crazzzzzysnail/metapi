@@ -318,6 +318,46 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
   return { success: true, successIds, failedItems };
 }
 
+export async function updateSiteBalanceSettings(
+  id: number,
+  updates: Partial<Pick<SiteInsert, 'excludeFromTotalBalance' | 'balanceCapability' | 'perfMetricsCapability'>>,
+): Promise<boolean> {
+  const changed = await writeSite(async (tx) => {
+    const result = await tx.update(schema.sites)
+      .set({ ...updates, updatedAt: new Date().toISOString() })
+      .where(eq(schema.sites.id, id))
+      .run();
+    return result.changes > 0;
+  });
+  invalidateSiteCaches();
+  return changed;
+}
+
+export async function batchUpdateSiteSettings(
+  ids: number[],
+  updates: Partial<SiteInsert>,
+): Promise<{ success: true; successIds: number[]; failedItems: Array<{ id: number; message: string }> }> {
+  const successIds: number[] = [];
+  const failedItems: Array<{ id: number; message: string }> = [];
+  for (const id of ids) {
+    try {
+      const changed = await writeSite(async (tx) => {
+        const result = await tx.update(schema.sites)
+          .set({ ...updates, updatedAt: new Date().toISOString() })
+          .where(eq(schema.sites.id, id))
+          .run();
+        return result.changes > 0;
+      });
+      if (changed) successIds.push(id);
+      else failedItems.push({ id, message: 'Site not found' });
+    } catch (error) {
+      failedItems.push({ id, message: error instanceof Error ? error.message : 'Batch operation failed' });
+    }
+  }
+  invalidateSiteCaches();
+  return { success: true, successIds, failedItems };
+}
+
 export async function createSiteConfiguration(body: SiteCreatePayload): Promise<SiteResult<ConfiguredSite & { initializationPresetId?: string }>> {
   const normalized = normalizeSiteFields(body);
   if (!normalized.success) return normalized;
