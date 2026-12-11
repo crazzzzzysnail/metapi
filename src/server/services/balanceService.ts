@@ -671,7 +671,8 @@ export async function refreshBalance(accountId: number) {
     } catch {}
     return nextExtraConfig;
   })();
-  const nextExtraConfigWithEvidence = setBalanceEvidenceInExtraConfig(sanitizedExtraConfig, {
+  const extraConfigBase = shouldPersistNextExtraConfig ? nextExtraConfig : sanitizedExtraConfig;
+  const nextExtraConfigWithEvidence = setBalanceEvidenceInExtraConfig(extraConfigBase, {
     status: 'known',
     source: 'session',
   });
