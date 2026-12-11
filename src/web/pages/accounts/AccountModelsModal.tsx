@@ -196,21 +196,7 @@ export default function AccountModelsModal({
                           {model.latencyMs}ms
                         </span>
                       ) : null}
-                      {model.isManual && onRemoveManualModel ? (
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            void onRemoveManualModel(model.name);
-                          }}
-                          className="btn btn-ghost btn-compact"
-                          style={{ color: 'var(--color-danger)', flexShrink: 0 }}
-                          title="删除手动添加的模型"
-                        >
-                          ✕ 删除
-                        </button>
-                      ) : null}
-                      {isDisabled ? (
+                                            {isDisabled ? (
                         <span className="badge badge-error" style={{ fontSize: 10, flexShrink: 0 }}>已禁用</span>
                       ) : null}
                       {model.isManual ? (
