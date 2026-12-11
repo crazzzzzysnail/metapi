@@ -643,11 +643,11 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Add a site
   app.post<{ Body: unknown }>('/api/sites', async (request, reply) => {
-    const parsedBody = parseSiteCreatePayload(request.body);
-    if (!parsedBody.success) {
-      return reply.code(400).send({ error: parsedBody.error });
+    const parsed = parseSiteCreatePayload(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error });
     }
-    const result = await createSiteConfiguration(parsedBody.data);
+    const result = await createSiteConfiguration(parsed.data);
     if (!result.success) {
       return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
     }
@@ -660,11 +660,11 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (!Number.isSafeInteger(id) || id <= 0) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
-    const parsedBody = parseSiteUpdatePayload(request.body);
-    if (!parsedBody.success) {
-      return reply.code(400).send({ error: parsedBody.error });
+    const parsed = parseSiteUpdatePayload(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error });
     }
-    const result = await updateSiteConfiguration(id, parsedBody.data);
+    const result = await updateSiteConfiguration(id, parsed.data);
     if (!result.success) {
       return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
     }
