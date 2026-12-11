@@ -140,6 +140,7 @@ describe('update center routes', () => {
 
   beforeAll(async () => {
     process.env.NODE_ENV = 'test';
+    vi.stubEnv('UPDATE_CENTER_ALLOW_LOCAL_UPDATE', 'true');
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     routesModule = await import('./updateCenter.js');
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
@@ -174,11 +175,37 @@ describe('update center routes', () => {
   afterAll(async () => {
     routesModule.setUpdateCenterRestartHandlerForTests(null);
     await app.close();
+    vi.unstubAllEnvs();
   });
 
   it('leaves the public health probe to the server entrypoint', async () => {
     const response = await app.inject({ method: 'GET', url: '/healthz' });
     expect(response.statusCode).toBe(404);
+  });
+
+  it('rejects direct deploy and rollback calls when the local update gate is closed', async () => {
+    mocks.config.enabled = true;
+    vi.stubEnv('UPDATE_CENTER_ALLOW_LOCAL_UPDATE', 'false');
+    try {
+      const deploy = await app.inject({
+        method: 'POST',
+        url: '/api/update-center/deploy',
+        payload: { targetVersion: '1.3.0' },
+      });
+      const rollback = await app.inject({
+        method: 'POST',
+        url: '/api/update-center/rollback',
+        payload: { targetVersion: '1.1.0' },
+      });
+      expect(deploy.statusCode).toBe(403);
+      expect(deploy.json()).toMatchObject({ success: false, message: 'local update is disabled in this build' });
+      expect(rollback.statusCode).toBe(403);
+      expect(rollback.json()).toMatchObject({ success: false, message: 'local update is disabled in this build' });
+      expect(mocks.installRelease).not.toHaveBeenCalled();
+      expect(mocks.rollbackRelease).not.toHaveBeenCalled();
+    } finally {
+      vi.stubEnv('UPDATE_CENTER_ALLOW_LOCAL_UPDATE', 'true');
+    }
   });
 
   it('persists the small v2 config and rejects removed deployment fields', async () => {

@@ -56,10 +56,9 @@ export function normalizeUpdateCenterConfig(input: unknown): UpdateCenterConfig 
 function migrateLegacyConfig(input: unknown): UpdateCenterConfig {
   const defaults = getDefaultUpdateCenterConfig();
   const record = asRecord(input);
-  // Keep the user's release-check preference, but never inherit enabled=true
-  // from the removed external deployment path.
+  // 保留旧配置的启用偏好；自动检查继承旧的版本检查开关。
   return {
-    enabled: false,
+    enabled: normalizeBoolean(record.enabled, defaults.enabled),
     channel: record.channel === 'development' ? 'development' : 'stable',
     autoCheck: normalizeBoolean(record.githubReleasesEnabled, defaults.autoCheck),
   };

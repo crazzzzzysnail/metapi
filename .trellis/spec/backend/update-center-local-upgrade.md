@@ -46,7 +46,7 @@ rollbackPendingUpdateCenter(error?, runtimeDir?): Promise<UpdateCenterRuntimeSta
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `GET /healthz` | 无 | `{ status: "ok", ready: true, version }` |
+| `GET /healthz` | 无 | 由服务端入口注册；更新中心不得重复注册 |
 | `GET /api/update-center/status` | 无 | `UpdateCenterStatusResult` |
 | `POST /api/update-center/check` | 无或 `{}` | 最新 `UpdateCenterStatusResult` |
 | `PUT /api/update-center/config` | `{ enabled?, channel?, autoCheck? }` | `{ success: true, config }` |
@@ -58,6 +58,10 @@ rollbackPendingUpdateCenter(error?, runtimeDir?): Promise<UpdateCenterRuntimeSta
 分别使用各自的后台任务 dedupe key，避免回滚请求错误复用正在执行的升级任务；
 runtime 文件锁仍是跨操作的最终互斥边界。SSE 在进程重启时可以断开，客户端应根据
 持久化 status 继续轮询。
+
+本地构建默认关闭应用内安装：`POST /deploy` 与 `POST /rollback` 需要
+`UPDATE_CENTER_ALLOW_LOCAL_UPDATE=true` 才可执行，否则返回 `403`；前端同时根据
+status 的 `supported`/`canUpdate`/`canRollback` 禁用按钮，两层门禁不可省略。
 
 ### Runner
 
@@ -236,7 +240,7 @@ unsupported`；同时保存当前/上一版本、安装列表、`restartPending`
 - Base：首次启动 runtime 为空时，Runner 从镜像内置 bootstrap Bundle 初始化；容器
   重建仍从卷恢复更高版本，旧版本只在未受保护时按保留策略清理。
 - Bad：把 GitHub URL 交给 UI 任意配置、直接覆盖 current 目录、在容器内调用 Docker
-  CLI、把候选进程健康当作原进程已升级，或让旧 K3s 配置的 `enabled=true` 自动继承。
+  CLI、把候选进程健康当作原进程已升级，或绕过构建级门禁直接调用安装/回滚接口。
 
 ## 6. Tests Required
 

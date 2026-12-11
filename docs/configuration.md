@@ -133,6 +133,7 @@ Metapi 当前有三类主要配置入口：
 | `DATA_DIR` | 数据目录（SQLite 数据库存储位置） | `./data` |
 | `UPDATE_CENTER_RUNTIME_DIR` | 应用内升级 runtime 目录 | `./runtime` |
 | `UPDATE_CENTER_RUNTIME_PERSISTENT` | 将 runtime 标记为持久化并启用升级能力 | `false` |
+| `UPDATE_CENTER_ALLOW_LOCAL_UPDATE` | 应用内安装/回滚总开关；关闭时 deploy/rollback 接口返回 403 | `false` |
 | `TZ` | 时区 | `Asia/Shanghai` |
 | `ACCOUNT_CREDENTIAL_SECRET` | 账号凭证加密密钥（用于加密存储的上游账号密码） | 默认使用 `AUTH_TOKEN` |
 | `TRUSTED_PROXIES` | 可信反向代理地址（逗号分隔的 IP / CIDR）。只有来自这些地址的连接才会采用 `X-Forwarded-For`；放在反向代理后面且依赖 `ADMIN_IP_ALLOWLIST` 或按 IP 限流时必须设置 | 空（不信任任何转发头） |
@@ -178,6 +179,9 @@ volumes:
 runtime 目录不可写、未标记为持久化、平台不是 Linux 或架构不是 `amd64`/
 `arm64` 时，更新中心会保持只读状态。更新源固定为官方 GitHub Release，
 界面不接受任意 URL。
+
+本仓库当前构建默认关闭应用内安装：即使 runtime 与能力检查通过，`deploy`/`rollback`
+接口也要求 `UPDATE_CENTER_ALLOW_LOCAL_UPDATE=true`；关闭时版本检查与站内提醒仍可用。
 
 ### 4. 当前没有 UI 的高级部署级参数
 

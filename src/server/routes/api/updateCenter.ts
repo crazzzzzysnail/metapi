@@ -74,6 +74,12 @@ function shouldRestartAfterUpdate(): boolean {
   return !['1', 'true', 'yes', 'on'].includes(value);
 }
 
+/** 本地安装/回滚的构建级开关，默认关闭。 */
+function isLocalUpdateAllowed(): boolean {
+  const value = String(process.env.UPDATE_CENTER_ALLOW_LOCAL_UPDATE || '').trim().toLowerCase();
+  return ['1', 'true', 'yes', 'on'].includes(value);
+}
+
 function requestRestart(taskId: string): void {
   try {
     restartHandler();
@@ -110,6 +116,9 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     const targetVersion = requestedTarget === undefined ? undefined : normalizeTargetVersion(requestedTarget);
     if (requestedTarget !== undefined && !targetVersion) {
       return reply.code(400).send({ success: false, message: 'targetVersion must be a release SemVer.' });
+    }
+    if (!isLocalUpdateAllowed()) {
+      return reply.code(403).send({ success: false, message: 'local update is disabled in this build' });
     }
 
     const config = await loadUpdateCenterConfig();
@@ -170,6 +179,9 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     const targetVersion = requestedTarget === undefined ? undefined : normalizeTargetVersion(requestedTarget);
     if (requestedTarget !== undefined && !targetVersion) {
       return reply.code(400).send({ success: false, message: 'targetVersion must be a release SemVer.' });
+    }
+    if (!isLocalUpdateAllowed()) {
+      return reply.code(403).send({ success: false, message: 'local update is disabled in this build' });
     }
 
     const config = await loadUpdateCenterConfig();
