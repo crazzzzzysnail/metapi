@@ -661,7 +661,17 @@ export async function refreshBalance(accountId: number) {
   // （见上方 isApiKeyConnection 分支）。session 侧本就是账号钱包的权威来源，
   // 再额外发 2–3 个上游请求只为拿诊断信息不划算，故此处不做任何 key 侧调用。
   // F8：成功证据并进本次 extra_config 写入，避免再单独读写一次库。
-  const nextExtraConfigWithEvidence = setBalanceEvidenceInExtraConfig(nextExtraConfig, {
+  const sanitizedExtraConfig = (() => {
+    try {
+      const parsed = JSON.parse(nextExtraConfig || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        delete (parsed as Record<string, unknown>).autoRelogin;
+        return JSON.stringify(parsed);
+      }
+    } catch {}
+    return nextExtraConfig;
+  })();
+  const nextExtraConfigWithEvidence = setBalanceEvidenceInExtraConfig(sanitizedExtraConfig, {
     status: 'known',
     source: 'session',
   });

@@ -214,7 +214,11 @@ describe('balanceService auto relogin', () => {
     const finalBalanceWrite = updateSetMock.mock.calls
       .map((call) => call[0] as Record<string, unknown>)
       .find((payload) => payload.balance === 12);
-    expect(finalBalanceWrite?.extraConfig).toBeUndefined();
+    const finalExtraConfigRaw = finalBalanceWrite?.extraConfig;
+    expect(finalExtraConfigRaw).toBeDefined();
+    const finalExtraConfig = JSON.parse(String(finalExtraConfigRaw));
+    expect(finalExtraConfig.autoRelogin).toBeUndefined();
+    expect(finalExtraConfig.balanceEvidence).toMatchObject({ status: 'known', source: 'session' });
   });
 
   it('merges final balance metadata into configuration changed during the retry', async () => {
