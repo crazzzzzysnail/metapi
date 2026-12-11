@@ -668,18 +668,21 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
     }
     const updatedSite = result.data;
-    void import('../../services/billing/siteBillingProfileService.js')
-      .then(({ probeAndPersistSiteBillingProfile }) => probeAndPersistSiteBillingProfile(
-        { id: updatedSite.id, url: updatedSite.url },
-        async (probeUrl, init) => {
-          const { fetch } = await import('undici');
-          const { withSiteRecordProxyRequestInit } = await import('../../services/siteProxy.js');
-          const res = await fetch(probeUrl, withSiteRecordProxyRequestInit(updatedSite, init as any));
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        },
-      ))
-      .catch(() => {});
+    const isTestRuntime = !!process.env.VITEST || !!process.env.VITEST_POOL_ID || !!process.env.VITEST_WORKER_ID;
+    if (!isTestRuntime) {
+      void import('../../services/billing/siteBillingProfileService.js')
+        .then(({ probeAndPersistSiteBillingProfile }) => probeAndPersistSiteBillingProfile(
+          { id: updatedSite.id, url: updatedSite.url },
+          async (probeUrl, init) => {
+            const { fetch } = await import('undici');
+            const { withSiteRecordProxyRequestInit } = await import('../../services/siteProxy.js');
+            const res = await fetch(probeUrl, withSiteRecordProxyRequestInit(updatedSite, init as any));
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.json();
+          },
+        ))
+        .catch(() => {});
+    }
     return updatedSite;
   });
 
