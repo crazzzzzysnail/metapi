@@ -390,52 +390,6 @@ function parseSiteId(value: string): number {
 }
 
 export async function sitesRoutes(app: FastifyInstance) {
-  async function applySiteStatusSideEffects(
-    siteId: number,
-    existingSiteName: string,
-    normalizedStatus: 'active' | 'disabled',
-  ) {
-    const now = new Date().toISOString();
-    if (normalizedStatus === 'disabled') {
-      await db.update(schema.accounts)
-        .set({ status: 'disabled', updatedAt: now })
-        .where(eq(schema.accounts.siteId, siteId))
-        .run();
-
-      try {
-        const createdAt = formatUtcSqlDateTime(new Date());
-        await db.insert(schema.events).values({
-          type: 'status',
-          title: '站点已禁用',
-          message: `${existingSiteName} 已禁用，关联账号已全部置为禁用`,
-          level: 'warning',
-          relatedId: siteId,
-          relatedType: 'site',
-          createdAt,
-        }).run();
-      } catch { }
-      return;
-    }
-
-    await db.update(schema.accounts)
-      .set({ status: 'active', updatedAt: now })
-      .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'disabled')))
-      .run();
-
-    try {
-      const createdAt = formatUtcSqlDateTime(new Date());
-      await db.insert(schema.events).values({
-        type: 'status',
-        title: '站点已启用',
-        message: `${existingSiteName} 已启用，关联禁用账号已恢复为活跃`,
-        level: 'info',
-        relatedId: siteId,
-        relatedType: 'site',
-        createdAt,
-      }).run();
-    } catch { }
-  }
-
   // List all sites
   app.get('/api/sites', async () => {
     const siteRows = await db.select().from(schema.sites).all();
@@ -798,38 +752,17 @@ export async function sitesRoutes(app: FastifyInstance) {
       }
 
       try {
-        if (action === 'delete') {
-          await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
-        } else if (action === 'enableSystemProxy') {
-          await db.update(schema.sites)
-            .set({ useSystemProxy: true, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else if (action === 'disableSystemProxy') {
-          await db.update(schema.sites)
-            .set({ useSystemProxy: false, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else if (action === 'updateSettings') {
-          const updates: Partial<typeof schema.sites.$inferInsert> = {
-            updatedAt: new Date().toISOString(),
-          };
-          if (normalizedBatchGlobalWeight !== null) updates.globalWeight = normalizedBatchGlobalWeight;
-          if (normalizedBatchProxyUrl.present) updates.proxyUrl = normalizedBatchProxyUrl.proxyUrl;
-          if (normalizedBatchProxyId.present) updates.proxyId = normalizedBatchProxyId.proxyId;
-          if (parsedBody.data.useSystemProxy !== undefined) updates.useSystemProxy = normalizedBatchUseSystemProxy;
-          await db.update(schema.sites)
-            .set(updates)
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else {
-          const nextStatus = action === 'enable' ? 'active' : 'disabled';
-          await db.update(schema.sites)
-            .set({ status: nextStatus, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-          await applySiteStatusSideEffects(id, existingSite.name, nextStatus);
-        }
+        const updates: Partial<typeof schema.sites.$inferInsert> = {
+          updatedAt: new Date().toISOString(),
+        };
+        if (normalizedBatchGlobalWeight !== null) updates.globalWeight = normalizedBatchGlobalWeight;
+        if (normalizedBatchProxyUrl.present) updates.proxyUrl = normalizedBatchProxyUrl.proxyUrl;
+        if (normalizedBatchProxyId.present) updates.proxyId = normalizedBatchProxyId.proxyId;
+        if (parsedBody.data.useSystemProxy !== undefined) updates.useSystemProxy = normalizedBatchUseSystemProxy;
+        await db.update(schema.sites)
+          .set(updates)
+          .where(eq(schema.sites.id, id))
+          .run();
         successIds.push(id);
       } catch (error: any) {
         failedItems.push({ id, message: error?.message || 'Batch operation failed' });
