@@ -1,6 +1,5 @@
 import { FastifyInstance, FastifyReply } from 'fastify';
 import { db, schema } from '../../db/index.js';
-import { getInsertedRowId } from '../../db/insertHelpers.js';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { detectSite } from '../../services/siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from '../../services/siteProxy.js';
@@ -18,12 +17,10 @@ import {
 import { probeSiteModels } from '../../services/modelService.js';
 import { normalizePerfMetricsCapabilityInput } from '../../services/perfMetricsCapability.js';
 import { proxyPoolIdExists } from '../../services/proxyPoolService.js';
-import { getSiteInitializationPreset } from '../../../shared/siteInitializationPresets.js';
-import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
 import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
-import { isCheckinPresetSetting, listCheckinPresets, validateCheckinPresetEdit } from '../../services/checkinPresets/index.js';
-import { deleteSiteConfiguration, invalidateSiteCaches } from '../../services/siteConfigurationService.js';
+import { listCheckinPresets } from '../../services/checkinPresets/index.js';
+import { batchUpdateSiteConfigurations, createSiteConfiguration, deleteSiteConfiguration, invalidateSiteCaches, updateSiteConfiguration } from '../../services/siteConfigurationService.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
   try { raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ }
@@ -38,14 +35,6 @@ const siteConfigurationErrorStatus = {
 } as const;
 
 type SiteModelNameRow = { modelName: string };
-
-function normalizeSiteStatus(input: unknown): 'active' | 'disabled' | null {
-  if (input === undefined || input === null) return null;
-  if (typeof input !== 'string') return null;
-  const status = input.trim().toLowerCase();
-  if (status === 'active' || status === 'disabled') return status;
-  return null;
-}
 
 function normalizePinnedFlag(input: unknown): boolean | null {
   if (input === undefined || input === null) return null;
@@ -123,10 +112,6 @@ type ErrorLike = {
   code?: string | number;
   cause?: unknown;
 };
-
-function normalizeCanonicalSiteUrl(value: string): string {
-  return analyzePrimarySiteUrl(value).persistedUrl;
-}
 
 function normalizeSitePlatform(value: string | undefined): string | null {
   if (value === undefined) return null;
@@ -707,176 +692,11 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (!parsedBody.success) {
       return reply.code(400).send({ error: parsedBody.error });
     }
-    const createBody = parsedBody.data as typeof parsedBody.data & { apiEndpoints?: unknown };
-    const {
-      name,
-      url,
-      platform,
-      initializationPresetId,
-      proxyUrl,
-      proxyId,
-      useSystemProxy,
-      customHeaders,
-      externalCheckinUrl,
-      status,
-      isPinned,
-      sortOrder,
-      globalWeight,
-      checkinPreset,
-      customHeadersOverrideRequestHeaders,
-      maxConcurrency,
-      apiEndpoints,
-    } = createBody;
-    const normalizedStatus = normalizeSiteStatus(status);
-    if (status !== undefined && !normalizedStatus) {
-      return reply.code(400).send({ error: 'Invalid site status. Expected active or disabled.' });
+    const result = await createSiteConfiguration(parsedBody.data);
+    if (!result.success) {
+      return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
     }
-    const normalizedUseSystemProxy = normalizeUseSystemProxyFlag(useSystemProxy);
-    if (useSystemProxy !== undefined && normalizedUseSystemProxy === null) {
-      return reply.code(400).send({ error: 'Invalid useSystemProxy value. Expected boolean.' });
-    }
-    const normalizedProxyUrl = parseSiteProxyUrlInput(proxyUrl);
-    if (!normalizedProxyUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyUrl. Expected a valid http(s)/socks proxy URL.' });
-    }
-    const normalizedProxyId = parseSiteProxyIdInput(proxyId);
-    if (!normalizedProxyId.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Expected a positive integer or null.' });
-    }
-    if (normalizedProxyId.proxyId !== null && !await proxyPoolIdExists(normalizedProxyId.proxyId)) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Proxy pool entry not found.' });
-    }
-    const normalizedExternalCheckinUrl = normalizeOptionalExternalCheckinUrl(externalCheckinUrl);
-    if (!normalizedExternalCheckinUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid externalCheckinUrl. Expected a valid http(s) URL.' });
-    }
-    const normalizedPinned = normalizePinnedFlag(isPinned);
-    if (isPinned !== undefined && normalizedPinned === null) {
-      return reply.code(400).send({ error: 'Invalid isPinned value. Expected boolean.' });
-    }
-    const normalizedSortOrder = normalizeSortOrder(sortOrder);
-    if (sortOrder !== undefined && normalizedSortOrder === null) {
-      return reply.code(400).send({ error: 'Invalid sortOrder value. Expected non-negative integer.' });
-    }
-    const normalizedGlobalWeight = normalizeGlobalWeight(globalWeight);
-    if (globalWeight !== undefined && normalizedGlobalWeight === null) {
-      return reply.code(400).send({ error: 'Invalid globalWeight value. Expected a positive number.' });
-    }
-    let normalizedCheckinPreset = 'auto';
-    if (checkinPreset !== undefined) {
-      if (typeof checkinPreset !== 'string' || !checkinPreset.trim() || !isCheckinPresetSetting(checkinPreset.trim())) {
-        return reply.code(400).send({ error: 'Invalid checkinPreset. Expected auto, none, or a known preset id.' });
-      }
-      normalizedCheckinPreset = checkinPreset.trim();
-    }
-    const normalizedCustomHeadersOverride = normalizePinnedFlag(customHeadersOverrideRequestHeaders);
-    if (customHeadersOverrideRequestHeaders !== undefined && normalizedCustomHeadersOverride === null) {
-      return reply.code(400).send({ error: 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.' });
-    }
-    const parsedMaxConcurrency = Number(maxConcurrency);
-    if (maxConcurrency !== undefined && (!Number.isFinite(parsedMaxConcurrency) || parsedMaxConcurrency < 0)) {
-      return reply.code(400).send({ error: 'Invalid maxConcurrency value. Expected non-negative integer.' });
-    }
-    const normalizedMaxConcurrency = maxConcurrency === undefined ? 0 : Math.min(100000, Math.trunc(parsedMaxConcurrency));
-    const normalizedCustomHeaders = parseSiteCustomHeadersInput(customHeaders);
-    if (!normalizedCustomHeaders.valid) {
-      return reply.code(400).send({ error: normalizedCustomHeaders.error || 'Invalid customHeaders.' });
-    }
-    const explicitInitializationPreset = initializationPresetId == null || initializationPresetId === ''
-      ? null
-      : getSiteInitializationPreset(initializationPresetId);
-    if (initializationPresetId != null && initializationPresetId !== '' && !explicitInitializationPreset) {
-      return reply.code(400).send({ error: 'Invalid initializationPresetId.' });
-    }
-    const normalizedApiEndpoints = normalizeSiteApiEndpointsInput(apiEndpoints);
-    if (!normalizedApiEndpoints.valid) {
-      return reply.code(400).send({ error: normalizedApiEndpoints.error || 'Invalid apiEndpoints.' });
-    }
-
-    const existingSites = await db.select().from(schema.sites).all();
-    const maxSortOrder = existingSites.reduce((max, site) => Math.max(max, site.sortOrder || 0), -1);
-    const namedPreset = normalizedCheckinPreset !== 'auto' && normalizedCheckinPreset !== 'none';
-    const analyzedPrimarySiteUrl = analyzePrimarySiteUrl(url, { preservePath: namedPreset });
-    const canonicalUrl = analyzedPrimarySiteUrl.persistedUrl;
-    const detectionUrl = analyzedPrimarySiteUrl.canonicalUrl || canonicalUrl;
-    const canonicalPlatform = normalizeSitePlatform(platform);
-    let detectedPlatform = canonicalPlatform;
-    let responseInitializationPresetId: string | null = explicitInitializationPreset?.id || null;
-    if (!detectedPlatform) {
-      if (explicitInitializationPreset) {
-        detectedPlatform = explicitInitializationPreset.platform;
-      } else {
-        const detected = await detectSite(detectionUrl);
-        detectedPlatform = detected?.platform ?? null;
-        responseInitializationPresetId = detected?.initializationPresetId || null;
-      }
-    }
-    if (explicitInitializationPreset && explicitInitializationPreset.platform !== detectedPlatform) {
-      return reply.code(400).send({ error: 'initializationPresetId does not match the selected platform.' });
-    }
-    if (!detectedPlatform) {
-      return { error: 'Could not detect platform. Please specify manually.' };
-    }
-    if (!isCheckinPresetSetting(normalizedCheckinPreset, detectedPlatform)) {
-      return reply.code(400).send({ error: 'checkinPreset does not match the selected platform.' });
-    }
-    const conflictingSite = findExistingSiteBinding(existingSites, detectedPlatform, canonicalUrl);
-    if (conflictingSite) {
-      return sendSiteBindingConflict(reply, detectedPlatform, canonicalUrl);
-    }
-
-    let inserted;
-    try {
-      inserted = await db.transaction(async (tx) => {
-        const siteInsert = await tx.insert(schema.sites).values({
-          name,
-          url: canonicalUrl,
-          platform: detectedPlatform,
-          proxyUrl: normalizedProxyUrl.proxyUrl,
-          proxyId: normalizedProxyId.proxyId,
-          useSystemProxy: normalizedUseSystemProxy ?? false,
-          customHeaders: normalizedCustomHeaders.customHeaders,
-          externalCheckinUrl: normalizedExternalCheckinUrl.url,
-          status: normalizedStatus ?? 'active',
-          isPinned: normalizedPinned ?? false,
-          sortOrder: normalizedSortOrder ?? (maxSortOrder + 1),
-          globalWeight: normalizedGlobalWeight ?? 1,
-          checkinPreset: normalizedCheckinPreset,
-          customHeadersOverrideRequestHeaders: normalizedCustomHeadersOverride ?? false,
-          maxConcurrency: normalizedMaxConcurrency,
-        }).run();
-        const siteId = getInsertedRowId(siteInsert);
-        if (siteId && normalizedApiEndpoints.present && normalizedApiEndpoints.apiEndpoints.length > 0) {
-          await tx.insert(schema.siteApiEndpoints).values(
-            normalizedApiEndpoints.apiEndpoints.map((row) => ({
-              siteId,
-              url: row.url,
-              enabled: row.enabled,
-              sortOrder: row.sortOrder,
-            })),
-          ).run();
-        }
-        return siteInsert;
-      });
-    } catch (error) {
-      if (isSitesPlatformUrlConflict(error)) {
-        return sendSiteBindingConflict(reply, detectedPlatform, canonicalUrl);
-      }
-      throw error;
-    }
-    const siteId = getInsertedRowId(inserted);
-    if (!siteId) {
-      return reply.code(500).send({ error: 'Create site failed' });
-    }
-    const result = await loadSiteWithApiEndpoints(siteId);
-    if (!result) {
-      return reply.code(500).send({ error: 'Create site failed' });
-    }
-    invalidateSiteCaches();
-    return {
-      ...result,
-      ...(responseInitializationPresetId ? { initializationPresetId: responseInitializationPresetId } : {}),
-    };
+    return result.data;
   });
 
   // Update a site
@@ -885,184 +705,28 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (!Number.isSafeInteger(id) || id <= 0) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
-
-    const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
-    if (!existingSite) {
-      return reply.code(404).send({ error: 'Site not found' });
-    }
-
     const parsedBody = parseSiteUpdatePayload(request.body);
     if (!parsedBody.success) {
       return reply.code(400).send({ error: parsedBody.error });
     }
-
-    const updates: any = {};
-    const body = parsedBody.data as typeof parsedBody.data & { apiEndpoints?: unknown };
-    const normalizedStatus = normalizeSiteStatus(body.status);
-    if (body.status !== undefined && !normalizedStatus) {
-      return reply.code(400).send({ error: 'Invalid site status. Expected active or disabled.' });
+    const result = await updateSiteConfiguration(id, parsedBody.data);
+    if (!result.success) {
+      return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
     }
-    const normalizedUseSystemProxy = normalizeUseSystemProxyFlag(body.useSystemProxy);
-    if (body.useSystemProxy !== undefined && normalizedUseSystemProxy === null) {
-      return reply.code(400).send({ error: 'Invalid useSystemProxy value. Expected boolean.' });
-    }
-    const normalizedProxyUrl = parseSiteProxyUrlInput(body.proxyUrl);
-    if (!normalizedProxyUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyUrl. Expected a valid http(s)/socks proxy URL.' });
-    }
-    const normalizedProxyId = parseSiteProxyIdInput(body.proxyId);
-    if (!normalizedProxyId.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Expected a positive integer or null.' });
-    }
-    if (normalizedProxyId.proxyId !== null && !await proxyPoolIdExists(normalizedProxyId.proxyId)) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Proxy pool entry not found.' });
-    }
-    const normalizedExternalCheckinUrl = normalizeOptionalExternalCheckinUrl(body.externalCheckinUrl);
-    if (!normalizedExternalCheckinUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid externalCheckinUrl. Expected a valid http(s) URL.' });
-    }
-    const normalizedPinned = normalizePinnedFlag(body.isPinned);
-    if (body.isPinned !== undefined && normalizedPinned === null) {
-      return reply.code(400).send({ error: 'Invalid isPinned value. Expected boolean.' });
-    }
-    const normalizedSortOrder = normalizeSortOrder(body.sortOrder);
-    if (body.sortOrder !== undefined && normalizedSortOrder === null) {
-      return reply.code(400).send({ error: 'Invalid sortOrder value. Expected non-negative integer.' });
-    }
-    const normalizedGlobalWeight = normalizeGlobalWeight(body.globalWeight);
-    if (body.globalWeight !== undefined && normalizedGlobalWeight === null) {
-      return reply.code(400).send({ error: 'Invalid globalWeight value. Expected a positive number.' });
-    }
-    const normalizedCustomHeaders = parseSiteCustomHeadersInput(body.customHeaders);
-    if (!normalizedCustomHeaders.valid) {
-      return reply.code(400).send({ error: normalizedCustomHeaders.error || 'Invalid customHeaders.' });
-    }
-    const normalizedApiEndpoints = normalizeSiteApiEndpointsInput(body.apiEndpoints);
-    if (!normalizedApiEndpoints.valid) {
-      return reply.code(400).send({ error: normalizedApiEndpoints.error || 'Invalid apiEndpoints.' });
-    }
-
-    const canonicalPlatform = normalizeSitePlatform(body.platform);
-    const nextPlatform = body.platform !== undefined
-      ? canonicalPlatform
-      : existingSite.platform;
-    if (body.platform !== undefined && !nextPlatform) {
-      return reply.code(400).send({ error: 'Invalid platform. Expected non-empty string.' });
-    }
-    const presetError = validateCheckinPresetEdit(body.checkinPreset, nextPlatform, existingSite);
-    if (presetError) {
-      return reply.code(400).send({
-        error: presetError === 'invalid'
-          ? 'Invalid checkinPreset. Expected auto, none, or a known preset id.'
-          : 'checkinPreset does not match the selected platform.',
-      });
-    }
-    const nextPreset = typeof body.checkinPreset === 'string' ? body.checkinPreset.trim() : existingSite.checkinPreset;
-    const namedPreset = nextPreset !== 'auto' && nextPreset !== 'none';
-    const nextUrl = body.url !== undefined
-      ? analyzePrimarySiteUrl(body.url, { preservePath: namedPreset }).persistedUrl
-      : existingSite.url;
-    const siteIdentityChanged = nextUrl !== existingSite.url || nextPlatform !== existingSite.platform;
-    if (siteIdentityChanged) {
-      const siteRows = await db.select({
-        id: schema.sites.id,
-        url: schema.sites.url,
-        platform: schema.sites.platform,
-      }).from(schema.sites).all();
-      const conflictingSite = findExistingSiteBinding(siteRows, nextPlatform, nextUrl, id);
-      if (conflictingSite) {
-        return sendSiteBindingConflict(reply, nextPlatform, nextUrl);
-      }
-    }
-
-    if (body.name !== undefined) updates.name = body.name;
-    if (body.url !== undefined) updates.url = nextUrl;
-    if (body.platform !== undefined) updates.platform = nextPlatform;
-    if (normalizedProxyUrl.present) updates.proxyUrl = normalizedProxyUrl.proxyUrl;
-    if (normalizedProxyId.present) updates.proxyId = normalizedProxyId.proxyId;
-    if (body.useSystemProxy !== undefined) updates.useSystemProxy = normalizedUseSystemProxy;
-    if (normalizedCustomHeaders.present) updates.customHeaders = normalizedCustomHeaders.customHeaders;
-    if (normalizedExternalCheckinUrl.present) updates.externalCheckinUrl = normalizedExternalCheckinUrl.url;
-    if (body.status !== undefined) updates.status = normalizedStatus;
-    if (body.isPinned !== undefined) updates.isPinned = normalizedPinned;
-    if (body.sortOrder !== undefined) updates.sortOrder = normalizedSortOrder;
-    if (body.globalWeight !== undefined) updates.globalWeight = normalizedGlobalWeight;
-    const anyBody = body as Record<string, unknown>;
-    if (anyBody.postRefreshProbeEnabled !== undefined) updates.postRefreshProbeEnabled = anyBody.postRefreshProbeEnabled === true || anyBody.postRefreshProbeEnabled === 1;
-    if (anyBody.postRefreshProbeModel !== undefined) updates.postRefreshProbeModel = String(anyBody.postRefreshProbeModel || '').trim();
-    if (anyBody.postRefreshProbeScope !== undefined) updates.postRefreshProbeScope = anyBody.postRefreshProbeScope === 'all' ? 'all' : 'single';
-    if (anyBody.postRefreshProbeLatencyThresholdMs !== undefined) {
-      const ms = Number(anyBody.postRefreshProbeLatencyThresholdMs);
-      updates.postRefreshProbeLatencyThresholdMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 0;
-    }
-    if (anyBody.checkinPreset !== undefined) {
-      updates.checkinPreset = nextPreset;
-      updates.checkinDetection = null;
-    }
-    if (anyBody.customHeadersOverrideRequestHeaders !== undefined) {
-      const value = normalizePinnedFlag(anyBody.customHeadersOverrideRequestHeaders);
-      if (value === null) {
-        return reply.code(400).send({ error: 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.' });
-      }
-      updates.customHeadersOverrideRequestHeaders = value;
-    }
-    if (anyBody.maxConcurrency !== undefined) {
-      const parsed = Number(anyBody.maxConcurrency);
-      if (!Number.isFinite(parsed) || parsed < 0) {
-        return reply.code(400).send({ error: 'Invalid maxConcurrency value. Expected non-negative integer.' });
-      }
-      updates.maxConcurrency = Math.min(100000, Math.trunc(parsed));
-    }
-    updates.updatedAt = new Date().toISOString();
-    try {
-      await db.transaction(async (tx) => {
-        await tx.update(schema.sites).set(updates).where(eq(schema.sites.id, id)).run();
-        if (normalizedApiEndpoints.present) {
-          await tx.delete(schema.siteApiEndpoints)
-            .where(eq(schema.siteApiEndpoints.siteId, id))
-            .run();
-          if (normalizedApiEndpoints.apiEndpoints.length > 0) {
-            await tx.insert(schema.siteApiEndpoints).values(
-              normalizedApiEndpoints.apiEndpoints.map((row) => ({
-                siteId: id,
-                url: row.url,
-                enabled: row.enabled,
-                sortOrder: row.sortOrder,
-              })),
-            ).run();
-          }
-        }
-      });
-    } catch (error) {
-      if (isSitesPlatformUrlConflict(error)) {
-        return sendSiteBindingConflict(reply, nextPlatform, nextUrl);
-      }
-      throw error;
-    }
-
-    if (body.status !== undefined && normalizedStatus) {
-      await applySiteStatusSideEffects(id, existingSite.name, normalizedStatus);
-    }
-
-    invalidateSiteCaches();
-
-    // S6 / T8.4：站点保存后异步探测一次计费参数（充值价/标尺）。
-    // 失败不影响本次保存结果 —— 探测不到就留 null，界面显示"充值价未知"。
+    const updatedSite = result.data;
     void import('../../services/billing/siteBillingProfileService.js')
       .then(({ probeAndPersistSiteBillingProfile }) => probeAndPersistSiteBillingProfile(
-        { id, url: nextUrl },
+        { id: updatedSite.id, url: updatedSite.url },
         async (probeUrl, init) => {
           const { fetch } = await import('undici');
           const { withSiteRecordProxyRequestInit } = await import('../../services/siteProxy.js');
-          // 该 helper 是同步的且吃的是站点记录（含代理与自定义头），不是 URL
-          const res = await fetch(probeUrl, withSiteRecordProxyRequestInit(existingSite, init as any));
+          const res = await fetch(probeUrl, withSiteRecordProxyRequestInit(updatedSite, init as any));
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return res.json();
         },
       ))
       .catch(() => {});
-
-    return await loadSiteWithApiEndpoints(id);
+    return updatedSite;
   });
 
   // Delete a site
@@ -1086,6 +750,9 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
     if (!['enable', 'disable', 'delete', 'enableSystemProxy', 'disableSystemProxy', 'updateSettings'].includes(action)) {
       return reply.code(400).send({ message: 'Invalid action' });
+    }
+    if (action !== 'updateSettings') {
+      return await batchUpdateSiteConfigurations(ids, action as Parameters<typeof batchUpdateSiteConfigurations>[1]);
     }
     const normalizedBatchGlobalWeight = normalizeGlobalWeight(parsedBody.data.globalWeight);
     if (action === 'updateSettings' && parsedBody.data.globalWeight !== undefined && normalizedBatchGlobalWeight === null) {

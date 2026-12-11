@@ -14,6 +14,7 @@ import { getAdapter } from './platforms/index.js';
 import { detectSite } from './siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
+import { proxyPoolIdExists } from './proxyPoolService.js';
 
 const invalidCheckinPreset = 'Invalid checkinPreset. Expected auto, none, or a known preset id.';
 const incompatibleCheckinPreset = 'checkinPreset does not match the selected platform.';
@@ -103,6 +104,17 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
     fields.useSystemProxy = useSystemProxy;
   } else if (body.useSystemProxy !== undefined) {
     return siteError('invalid', 'Invalid useSystemProxy value. Expected boolean.');
+  }
+  if (body.proxyId !== undefined) {
+    if (body.proxyId === null || body.proxyId === '') {
+      fields.proxyId = null;
+    } else {
+      const parsed = Number(body.proxyId);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        return siteError('invalid', 'Invalid proxyId. Expected a positive integer or null.');
+      }
+      fields.proxyId = parsed;
+    }
   }
   const proxy = parseSiteProxyUrlInput(body.proxyUrl);
   if (!proxy.valid) return siteError('invalid', 'Invalid proxyUrl. Expected a valid http(s)/socks proxy URL.');
@@ -310,6 +322,9 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
   const normalized = normalizeSiteFields(body);
   if (!normalized.success) return normalized;
   const { fields, apiEndpoints } = normalized.data;
+  if (typeof fields.proxyId === 'number' && !await proxyPoolIdExists(fields.proxyId)) {
+    return siteError('invalid', 'Invalid proxyId. Proxy pool entry not found.');
+  }
   const initializationPreset = body.initializationPresetId
     ? getSiteInitializationPreset(body.initializationPresetId)
     : null;
@@ -381,6 +396,9 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   const normalized = normalizeSiteFields(body);
   if (!normalized.success) return normalized;
   const { fields, status, apiEndpoints } = normalized.data;
+  if (typeof fields.proxyId === 'number' && !await proxyPoolIdExists(fields.proxyId)) {
+    return siteError('invalid', 'Invalid proxyId. Proxy pool entry not found.');
+  }
 
   const platform = body.platform === undefined ? existing.platform : normalizePlatform(body.platform);
   if (platform === undefined) return siteError('invalid', 'Invalid platform. Expected non-empty string.');
