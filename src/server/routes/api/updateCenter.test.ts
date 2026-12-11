@@ -176,21 +176,9 @@ describe('update center routes', () => {
     await app.close();
   });
 
-  it('exposes a public health probe with the running release version', async () => {
+  it('leaves the public health probe to the server entrypoint', async () => {
     const response = await app.inject({ method: 'GET', url: '/healthz' });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ status: 'ok', ready: true, version: expect.any(String) });
-  });
-
-  it('reports the version registered for this server throughout its lifetime', async () => {
-    const initial = await app.inject({ method: 'GET', url: '/healthz' });
-    vi.stubEnv('METAPI_RELEASE_VERSION', '99.0.0');
-    try {
-      const response = await app.inject({ method: 'GET', url: '/healthz' });
-      expect(response.json()).toEqual(initial.json());
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    expect(response.statusCode).toBe(404);
   });
 
   it('persists the small v2 config and rejects removed deployment fields', async () => {

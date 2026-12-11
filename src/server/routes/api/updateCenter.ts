@@ -26,7 +26,7 @@ import {
   UPDATE_CENTER_UPDATE_DEDUPE_KEY,
   UPDATE_CENTER_UPDATE_TASK_TYPE,
 } from '../../services/updateCenterTaskConstants.js';
-import { getCurrentRuntimeVersion, parseReleaseVersion } from '../../services/updateCenterVersionService.js';
+import { parseReleaseVersion } from '../../services/updateCenterVersionService.js';
 import {
   parseUpdateCenterCheckPayload,
   parseUpdateCenterConfigPayload,
@@ -83,15 +83,6 @@ function requestRestart(taskId: string): void {
 }
 
 export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
-  // Probe the version this process actually started with. Runtime pointers can
-  // switch before the replacement process is ready.
-  const runningVersion = getCurrentRuntimeVersion();
-  app.get('/healthz', async () => ({
-    status: 'ok',
-    ready: true,
-    version: runningVersion,
-  }));
-
   app.get('/api/update-center/status', async () => await getUpdateCenterStatus());
 
   app.post<{ Body: unknown }>('/api/update-center/check', async (request, reply) => {
