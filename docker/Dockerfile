@@ -22,6 +22,8 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./
 COPY --from=builder /app/drizzle ./drizzle
+# 编译后的 server 按源码相对路径引用该目录，运行镜像必须一并携带
+COPY --from=builder /app/scripts/runtime ./scripts/runtime
 
 RUN mkdir -p /app/data
 

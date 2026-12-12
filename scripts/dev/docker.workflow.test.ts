@@ -1,6 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+function listServerSourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const entryPath = join(dir, entry.name);
+    if (entry.isDirectory()) return listServerSourceFiles(entryPath);
+    if (!entry.isFile() || !entry.name.endsWith('.ts') || entry.name.endsWith('.test.ts')) return [];
+    return [entryPath];
+  });
+}
+
+function collectRequiredScriptRoots(): string[] {
+  const roots = new Set<string>();
+  const importPattern = /(?:from\s+|import\s*\()\s*['"]([^'"]*scripts\/[^'"]+)['"]/g;
+  for (const filePath of listServerSourceFiles(resolve(process.cwd(), 'src/server'))) {
+    const source = readFileSync(filePath, 'utf8');
+    for (const match of source.matchAll(importPattern)) {
+      const normalized = match[1].replace(/\\/g, '/');
+      const markerIndex = normalized.lastIndexOf('scripts/');
+      if (markerIndex < 0) continue;
+      const root = normalized.slice(markerIndex + 'scripts/'.length).split('/')[0];
+      if (root) roots.add(root);
+    }
+  }
+  return [...roots].sort();
+}
 
 describe('docker and release workflows', () => {
   it('uses Node 22 and publishes amd64, arm64 and armv7 images', () => {
@@ -61,5 +86,15 @@ describe('docker and release workflows', () => {
     expect(dockerfile).not.toContain('npm ci --no-audit --no-fund');
     expect(dockerfile).toContain('RUN npm run build:web && npm run build:server');
     expect(dockerfile).toContain('npm prune --omit=dev --no-audit --no-fund');
+  });
+
+  it('copies every shared script directory imported by server code into the runtime image', () => {
+    const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
+    const scriptRoots = collectRequiredScriptRoots();
+
+    expect(scriptRoots).toContain('runtime');
+    for (const root of scriptRoots) {
+      expect(dockerfile).toContain(`COPY --from=builder /app/scripts/${root} ./scripts/${root}`);
+    }
   });
 });
