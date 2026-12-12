@@ -374,9 +374,71 @@ jobs:
           fi
           exit "$status"
 
+  docker-smoke:
+    name: Docker Image Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build amd64 smoke image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: metapi:smoke
+          cache-from: type=gha,scope=ci-amd64
+
+      - name: Start container
+        run: |
+          docker run -d --name metapi-smoke \
+            -e AUTH_TOKEN=ci-smoke-token \
+            -e DB_TYPE=sqlite \
+            -e DATA_DIR=/tmp/metapi-smoke \
+            -e PORT=4000 \
+            -p 127.0.0.1:4000:4000 \
+            metapi:smoke
+
+      - name: Wait for health endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4000/healthz >/dev/null; then
+              echo "healthz ready after ${attempt} attempt(s)"
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' metapi-smoke)" != "true" ]; then
+              echo "container exited before healthz became ready"
+              docker logs metapi-smoke
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "healthz did not become ready within 120 seconds"
+          docker logs metapi-smoke
+          exit 1
+
+      - name: Show container logs
+        if: always()
+        run: docker logs metapi-smoke || true
+
+      - name: Remove container
+        if: always()
+        run: docker rm -f metapi-smoke || true
+
   publish-docker-arch:
     name: Publish Docker Image (${{ matrix.arch }})
     if: github.event_name == 'push'
+    needs: docker-smoke
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
