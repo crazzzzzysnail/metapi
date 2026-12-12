@@ -14,6 +14,7 @@ import {
   type PriceUnavailableReason,
 } from './billing/pricingContract.js';
 import {
+  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
   buildNewApiCookieCandidates,
   fetchJsonWithShieldCookieRetry,
 } from './platforms/newApiShield.js';
@@ -1837,10 +1838,12 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
 
 async function fetchJsonViaNewApiShield(url: string, token: string): Promise<unknown> {
   for (const cookie of buildNewApiCookieCandidates(token)) {
-    const result = await fetchJsonWithShieldCookieRetry(url, {
-      headers: { Cookie: cookie },
-    });
-    if (result.data) return result.data;
+    try {
+      const result = await fetchJsonWithShieldCookieRetry(url, { headers: { Cookie: cookie } });
+      if (result.data) return result.data;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
+    }
   }
 
   return null;

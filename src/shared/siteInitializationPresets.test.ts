@@ -23,6 +23,9 @@ describe('siteInitializationPresets', () => {
       'modelscope-openai',
       'modelscope-claude',
       'doubao-coding-openai',
+      'orcarouter-openai',
+      'infistar-openai',
+      'cheaperinference-openai',
     ]));
 
     const openaiPreset = getSiteInitializationPreset('codingplan-openai');
@@ -122,6 +125,39 @@ describe('siteInitializationPresets', () => {
       'doubao-seed-2.0-code',
       'doubao-seed-2.0-pro',
     ]);
+
+    const orcaRouterPreset = getSiteInitializationPreset('orcarouter-openai');
+    expect(orcaRouterPreset).toMatchObject({
+      id: 'orcarouter-openai',
+      platform: 'orcarouter',
+      defaultUrl: 'https://api.orcarouter.ai/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: true,
+    });
+    expect(orcaRouterPreset?.recommendedModels).toEqual(['orcarouter/auto']);
+
+    const infistarPreset = getSiteInitializationPreset('infistar-openai');
+    expect(infistarPreset).toMatchObject({
+      id: 'infistar-openai',
+      label: '无限星河',
+      providerLabel: '无限星河',
+      platform: 'openai',
+      defaultUrl: 'https://infistar.cc/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: false,
+      docsUrl: 'https://doc.infistar.cc/api-overview',
+    });
+    expect(infistarPreset?.recommendedModels).toEqual(['qwen-plus']);
+
+    const cheaperInferencePreset = getSiteInitializationPreset('cheaperinference-openai');
+    expect(cheaperInferencePreset).toMatchObject({
+      id: 'cheaperinference-openai',
+      platform: 'cheaperinference',
+      defaultUrl: 'https://api.cheaperinference.com/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: false,
+    });
+    expect(cheaperInferencePreset?.recommendedModels).toEqual(['gpt-5.4-mini']);
   });
 
   it('detects Aliyun CodingPlan endpoints by URL', () => {
@@ -188,6 +224,33 @@ describe('siteInitializationPresets', () => {
     expect(detectSiteInitializationPreset('https://ark.cn-beijing.volces.com/api/coding/v3')).toMatchObject({
       id: 'doubao-coding-openai',
       platform: 'openai',
+    });
+
+    expect(detectSiteInitializationPreset('https://api.orcarouter.ai/v1')).toMatchObject({
+      id: 'orcarouter-openai',
+      platform: 'orcarouter',
+    });
+    expect(detectSiteInitializationPreset('https://api.orcarouter.ai')).toMatchObject({
+      id: 'orcarouter-openai',
+      platform: 'orcarouter',
+    });
+
+    expect(detectSiteInitializationPreset('https://infistar.cc/v1')).toMatchObject({
+      id: 'infistar-openai',
+      platform: 'openai',
+    });
+    expect(detectSiteInitializationPreset('https://infistar.cc/')).toMatchObject({
+      id: 'infistar-openai',
+      platform: 'openai',
+    });
+
+    expect(detectSiteInitializationPreset('https://api.cheaperinference.com/v1')).toMatchObject({
+      id: 'cheaperinference-openai',
+      platform: 'cheaperinference',
+    });
+    expect(detectSiteInitializationPreset('https://api.cheaperinference.com')).toMatchObject({
+      id: 'cheaperinference-openai',
+      platform: 'cheaperinference',
     });
   });
 

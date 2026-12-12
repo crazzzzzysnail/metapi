@@ -686,7 +686,7 @@ function RouteCardInner({
       onClick={() => onAddChannel(route.id)}
       className="btn btn-ghost"
       style={{
-        fontSize: 11.5,
+        fontSize: 'var(--font-size-help)',
         padding: '5px 10px',
         color: 'var(--color-text-secondary)',
         background: 'color-mix(in srgb, var(--color-bg-card) 96%, white 4%)',
@@ -944,7 +944,7 @@ function RouteCardInner({
               <code
                 style={{
                   fontWeight: 600,
-                  fontSize: 12.5,
+                  fontSize: 'var(--font-size-body)',
                   background: 'var(--color-bg)',
                   padding: '3px 8px',
                   borderRadius: 6,
@@ -1024,7 +1024,7 @@ function RouteCardInner({
 
       {routeUnits.length > 0 ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
-          <div style={{ fontSize: 11.5, color: 'var(--color-text-secondary)' }}>
+          <div style={{ fontSize: 'var(--font-size-help)', color: 'var(--color-text-secondary)' }}>
             OAuth 路由池
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1033,7 +1033,7 @@ function RouteCardInner({
                 key={`route-unit-${String(routeUnit.id)}`}
                 className="badge badge-info"
                 style={{
-                  fontSize: 10.5,
+                  fontSize: 'var(--font-size-help)',
                   maxWidth: '100%',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -1068,7 +1068,7 @@ function RouteCardInner({
                 data-tooltip={`${routingStrategyDescription} ${routingStrategyHint}`}
               >
                 <div
-                  style={{ fontSize: 11.5, color: 'var(--color-text-secondary)', flexShrink: 0 }}
+                  style={{ fontSize: 'var(--font-size-help)', color: 'var(--color-text-secondary)', flexShrink: 0 }}
                 >
                   {tr('路由策略')}
                 </div>
@@ -1096,7 +1096,7 @@ function RouteCardInner({
           ) : (
             <>
               <div
-                style={{ fontSize: 11.5, color: 'var(--color-text-secondary)', minWidth: undefined }}
+                style={{ fontSize: 'var(--font-size-help)', color: 'var(--color-text-secondary)', minWidth: undefined }}
                 data-tooltip={undefined}
               >
                 {tr('路由策略')}
@@ -1118,10 +1118,10 @@ function RouteCardInner({
                   emptyLabel={tr('暂无可选策略')}
                 />
                 <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <div style={{ fontSize: 11.5, lineHeight: 1.45, color: 'var(--color-text-secondary)' }}>
+                  <div style={{ fontSize: 'var(--font-size-help)', lineHeight: 1.45, color: 'var(--color-text-secondary)' }}>
                     {routingStrategyDescription}
                   </div>
-                  <div style={{ fontSize: 10.5, lineHeight: 1.4, color: 'var(--color-text-muted)' }}>
+                  <div style={{ fontSize: 'var(--font-size-help)', lineHeight: 1.4, color: 'var(--color-text-muted)' }}>
                     {routingStrategyHint}
                   </div>
                 </div>
@@ -1145,7 +1145,7 @@ function RouteCardInner({
                     onClick={() => onCreateTokenForMissing(item.accountId, route.modelPattern)}
                     className="badge badge-info missing-token-site-tag"
                     data-tooltip={`点击跳转到令牌创建（预选 ${item.siteName}/${item.accountLabel}）`}
-                    style={{ fontSize: 10.5, cursor: 'pointer' }}
+                    style={{ fontSize: 'var(--font-size-help)', cursor: 'pointer' }}
                   >
                     {item.siteName}
                   </button>
@@ -1162,7 +1162,7 @@ function RouteCardInner({
                     onClick={() => onCreateTokenForMissing(item.accountId, route.modelPattern)}
                     className="badge badge-warning missing-token-group-tag"
                     data-tooltip={`缺少分组：${item.missingGroups.join('、') || '未知'}${item.availableGroups.length > 0 ? `；已覆盖：${item.availableGroups.join('、')}` : ''}${item.groupCoverageUncertain ? '；当前分组覆盖存在不确定性' : ''}`}
-                    style={{ fontSize: 10.5, cursor: 'pointer' }}
+                    style={{ fontSize: 'var(--font-size-help)', cursor: 'pointer' }}
                   >
                     {item.siteName}
                   </button>

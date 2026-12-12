@@ -1,3 +1,6 @@
+import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
+import { prepareUpdateCenterDatabaseAttempt } from '../services/updateCenterDatabaseCompatibility.js';
+import { createSqliteQueryQueue } from './sqliteQueryQueue.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
@@ -21,6 +24,7 @@ import { mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, resolve } from 'path';
 import { threadId } from 'worker_threads';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 export type RuntimeDbDialect = 'sqlite' | 'mysql' | 'postgres';
 type SqlMethod = 'all' | 'get' | 'run' | 'values' | 'execute';
@@ -111,17 +115,9 @@ function resolveSqlitePath(): string {
     if (isolatedVitestPath) {
       return isolatedVitestPath;
     }
-    return resolve(`${config.dataDir}/hub.db`);
+    return resolveRuntimeSqlitePath(raw, config.dataDir);
   }
-  if (raw === ':memory:') return raw;
-  if (raw.startsWith('file://')) {
-    const parsed = new URL(raw);
-    return decodeURIComponent(parsed.pathname);
-  }
-  if (raw.startsWith('sqlite://')) {
-    return resolve(raw.slice('sqlite://'.length).trim());
-  }
-  return resolve(raw);
+  return resolveRuntimeSqlitePath(raw, config.dataDir);
 }
 
 function isVitestRuntime(): boolean {
@@ -401,6 +397,22 @@ function ensureSiteCustomHeadersSchema() {
   if (!tableColumnExists('sites', 'custom_headers')) {
     execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN custom_headers text;`);
   }
+}
+
+function ensureSiteCustomHeadersOverrideRequestHeadersSchema() {
+  if (!tableExists('sites')) {
+    return;
+  }
+
+  if (!tableColumnExists('sites', 'custom_headers_override_request_headers')) {
+    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN custom_headers_override_request_headers integer DEFAULT 0;`);
+  }
+
+  execSqliteLegacyCompat(`
+    UPDATE sites
+    SET custom_headers_override_request_headers = 0
+    WHERE custom_headers_override_request_headers IS NULL;
+  `);
 }
 
 function ensureSiteExternalCheckinUrlSchema() {
@@ -1413,6 +1425,7 @@ function initSqliteDb() {
   ensureSiteProxySchema();
   ensureSiteUseSystemProxySchema();
   ensureSiteCustomHeadersSchema();
+  ensureSiteCustomHeadersOverrideRequestHeadersSchema();
   ensureSiteExternalCheckinUrlSchema();
   ensureSiteGlobalWeightSchema();
   ensureRouteGroupingSchema();
@@ -1422,11 +1435,25 @@ function initSqliteDb() {
   ensureProxyVideoTaskSchema();
   ensureProxyFileSchema();
 
+  // 所有事务外查询与顶层事务共用队列，防止其他请求读到未提交数据或被一起回滚。
+  const transactionContext = new AsyncLocalStorage<{ active: boolean }>();
+  const enqueue = createSqliteQueryQueue();
   const rawDb = drizzleSqliteProxy(
-    (sqlText, params, method) => sqliteProxyQuery(sqlText, params, method as SqlMethod),
+    (sqlText, params, method) => {
+      const execute = () => sqliteProxyQuery(sqlText, params, method as SqlMethod);
+      return transactionContext.getStore()?.active ? execute() : enqueue(execute);
+    },
     { schema },
   ) as any;
-  return wrapDbClient(rawDb);
+  return wrapDbClient(rawDb, <R>(operation: (tx: any) => Promise<R> | R): Promise<R> => {
+    return enqueue(() => {
+      const context = { active: true };
+      return transactionContext.run(context, async () => {
+        try { return await rawDb.transaction((tx: object) => operation(wrapDbClient(tx))) as R; }
+        finally { context.active = false; }
+      });
+    });
+  });
 }
 
 type AppDb = ReturnType<typeof initSqliteDb>;
@@ -1618,6 +1645,7 @@ export async function withDatabaseSettingsSessionLock<T>(
 }
 
 export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean): Promise<void> {
+  await prepareUpdateCenterDatabaseAttempt({ dialect: nextDialect, connectionString: nextDbUrl, dataDir: config.dataDir });
   const previousDialect = runtimeDbDialect;
   const previousDbUrl = config.dbUrl;
   const previousConfigDialect = config.dbType;

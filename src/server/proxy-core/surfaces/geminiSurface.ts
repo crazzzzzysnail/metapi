@@ -13,7 +13,7 @@ import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
-import { getDownstreamRoutingPolicy } from '../../routes/proxy/downstreamPolicy.js';
+import { getDownstreamRoutingPolicy } from '../../services/downstreamPolicyService.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { composeProxyLogMessage } from '../../services/proxyLogMessage.js';
 import {
@@ -56,6 +56,10 @@ import {
   safeUpdateSurfaceProxyDebugSelection,
   startSurfaceProxyDebugTrace,
 } from '../../services/proxyDebugTraceRuntime.js';
+import {
+  getSurfaceRequestFailure,
+  runWithSurfaceSiteConcurrency,
+} from './sharedSurface.js';
 import {
   buildForcedChannelUnavailableMessage,
   canRetryChannelSelection,
@@ -414,12 +418,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           return reply.code(200).send(filtered);
         }
 
-        const targetUrl = geminiGenerateContentTransformer.resolveModelsUrl(selected.site.url, apiVersion, selected.tokenValue);
+        let targetUrl = '';
         const upstreamPath = `/${apiVersion}/models`;
-        const upstream = await fetch(
-          targetUrl,
-          { method: 'GET' },
-        );
+        // 模型列表也受站点并发上限约束，读取完响应后才释放租约。
+        const upstream = await runWithSurfaceSiteConcurrency(selected.site, async (siteBaseUrl) => {
+          targetUrl = geminiGenerateContentTransformer.resolveModelsUrl(siteBaseUrl, apiVersion, selected.tokenValue);
+          return fetch(targetUrl, { method: 'GET' });
+        });
         const text = await readRuntimeResponseText(upstream);
         await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
           attemptIndex: retryCount,
@@ -464,15 +469,19 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           return reply.code(upstream.status).type(upstream.headers.get('content-type') || 'application/json').send(text);
         }
       } catch (error) {
-        await tokenRouter.recordFailure?.(selected.channel.id, {
-          errorText: error instanceof Error ? error.message : 'Gemini upstream request failed',
-        });
-        lastStatus = 502;
+        const failure = getSurfaceRequestFailure(error);
+        if (!failure.isSiteConcurrencyBusy) {
+          await tokenRouter.recordFailure?.(selected.channel.id, {
+            status: failure.status,
+            errorText: failure.message,
+          });
+        }
+        lastStatus = failure.status;
         lastContentType = 'application/json';
         lastText = JSON.stringify({
           error: {
-            message: error instanceof Error ? error.message : 'Gemini upstream request failed',
-            type: 'upstream_error',
+            message: failure.message,
+            type: failure.isSiteConcurrencyBusy ? 'server_error' : 'upstream_error',
           },
         });
         if (canRetryChannelSelection(retryCount, forcedChannelId)) {
@@ -672,7 +681,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             : resolveUpstreamPath(apiVersion, actualModelAction);
           const query = new URLSearchParams(request.query as Record<string, string>).toString();
           const channelProxyUrl = resolveChannelProxyUrl(selected.site, selected.account.extraConfig);
-          const buildDirectDispatchState = () => {
+          const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url) => {
             const requestBody = isInternalGemini
               ? (
                 isCountTokensAction
@@ -698,9 +707,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 'Content-Type': 'application/json',
               };
             const targetUrl = isInternalGemini
-              ? `${selected.site.url}${upstreamPath}`
+              ? `${siteApiBaseUrl}${upstreamPath}`
               : geminiGenerateContentTransformer.resolveActionUrl(
-                selected.site.url,
+                siteApiBaseUrl,
                 apiVersion,
                 actualModelAction,
                 selected.tokenValue,
@@ -758,29 +767,34 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               startedAtMs: Date.now(),
             },
           );
-          let upstream = await dispatchWithObservedFirstByte();
+          let recoverApplied = false;
+          // 原生 Gemini 请求在响应消费结束前持有站点租约，流式响应因此会正确占用槽位。
+          const upstream = await runWithSurfaceSiteConcurrency(selected.site, async (siteBaseUrl) => {
+            directDispatchState = buildDirectDispatchState(siteBaseUrl);
+            let response = await dispatchWithObservedFirstByte();
+            if (response.status === 401 && oauth) {
+              try {
+                const refreshed = await refreshOauthAccessTokenSingleflight(selected.account.id);
+                // 刷新成功后取消旧响应，避免旧响应继续占用上游连接。
+                await response.body?.cancel();
+                selected.tokenValue = refreshed.accessToken;
+                selected.account = {
+                  ...selected.account,
+                  accessToken: refreshed.accessToken,
+                  extraConfig: refreshed.extraConfig ?? selected.account.extraConfig,
+                };
+                oauth = getOauthInfoFromAccount(selected.account);
+                directDispatchState = buildDirectDispatchState(siteBaseUrl);
+                response = await dispatchWithObservedFirstByte();
+                recoverApplied = true;
+              } catch {
+                // 刷新失败时保留原始 401 响应，不吞掉上游错误体。
+              }
+            }
+            return response;
+          });
           let firstByteLatencyMs = getObservedResponseMeta(upstream)?.firstByteLatencyMs ?? null;
           let contentType = upstream.headers.get('content-type') || 'application/json';
-          let recoverApplied = false;
-          if (upstream.status === 401 && oauth) {
-            try {
-              const refreshed = await refreshOauthAccessTokenSingleflight(selected.account.id);
-              selected.tokenValue = refreshed.accessToken;
-              selected.account = {
-                ...selected.account,
-                accessToken: refreshed.accessToken,
-                extraConfig: refreshed.extraConfig ?? selected.account.extraConfig,
-              };
-              oauth = getOauthInfoFromAccount(selected.account);
-              directDispatchState = buildDirectDispatchState();
-              upstream = await dispatchWithObservedFirstByte();
-              firstByteLatencyMs = getObservedResponseMeta(upstream)?.firstByteLatencyMs ?? null;
-              contentType = upstream.headers.get('content-type') || 'application/json';
-              recoverApplied = true;
-            } catch {
-              // Preserve the original 401 response when refresh fails.
-            }
-          }
           if (!upstream.ok) {
             lastStatus = upstream.status;
             lastContentType = contentType;
@@ -1436,24 +1450,29 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         }
         return reply.code(upstream.status).send(downstreamPayload);
       } catch (error) {
-        lastStatus = 502;
+        const failure = getSurfaceRequestFailure(error);
+        lastStatus = failure.status;
         lastContentType = 'application/json';
         lastText = JSON.stringify({
           error: {
-            message: error instanceof Error ? error.message : 'Gemini upstream request failed',
-            type: 'upstream_error',
+            message: failure.message,
+            type: failure.isSiteConcurrencyBusy ? 'server_error' : 'upstream_error',
           },
         });
-        await tokenRouter.recordFailure?.(selected.channel.id, {
-          errorText: error instanceof Error ? error.message : 'Gemini upstream request failed',
-        });
+        // 并发槽位耗尽时没有请求上游，不应降低当前通道的健康度。
+        if (!failure.isSiteConcurrencyBusy) {
+          await tokenRouter.recordFailure?.(selected.channel.id, {
+            status: failure.status,
+            errorText: failure.message,
+          });
+        }
         await logProxy(
           selected,
           requestedModel,
           'failed',
-          0,
+          lastStatus,
           Date.now() - startTime,
-          error instanceof Error ? error.message : 'Gemini upstream request failed',
+          failure.message,
           retryCount,
           downstreamPath,
           upstreamPath || null,

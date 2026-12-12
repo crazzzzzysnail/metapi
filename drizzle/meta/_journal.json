@@ -239,6 +239,41 @@
       "when": 1795370000000,
       "tag": "0034_proxy_pool",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1796300000000,
+      "tag": "0035_site_custom_headers_override_request_headers",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1796300001000,
+      "tag": "0036_site_max_concurrency",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1796300002000,
+      "tag": "0037_site_checkin_preset",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1796300003000,
+      "tag": "0038_site_checkin_detection",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1796300004000,
+      "tag": "0039_checkin_reward_verification",
+      "breakpoints": true
     }
   ]
 }

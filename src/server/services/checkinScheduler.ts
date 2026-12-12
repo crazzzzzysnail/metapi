@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { refreshAllBalances } from './balanceService.js';
 import { checkinAll } from './checkinService.js';
+import { sendDailyManualCheckinReminder } from './manualCheckinReminderService.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
 import { sendNotification } from './notifyService.js';
 import { buildDailySummaryNotification, collectDailySummaryMetrics } from './dailySummaryService.js';
@@ -83,6 +84,14 @@ async function resolvePositiveIntegerSetting(settingKey: string, fallback: numbe
   );
 }
 
+async function remindWaitingManualCheckins() {
+  try {
+    await sendDailyManualCheckinReminder();
+  } catch (err) {
+    console.error('[Scheduler] Manual check-in reminder error:', err);
+  }
+}
+
 function createCheckinTask(cronExpr: string) {
   return cron.schedule(cronExpr, async () => {
     console.log(`[Scheduler] Running check-in at ${new Date().toISOString()}`);
@@ -102,7 +111,9 @@ function createCheckinTask(cronExpr: string) {
       console.log(`[Scheduler] Check-in complete: ${success} success, ${failed} failed`);
     } catch (err) {
       console.error('[Scheduler] Check-in error:', err);
+      return;
     }
+    await remindWaitingManualCheckins();
   });
 }
 
@@ -277,7 +288,10 @@ async function runIntervalCheckinPass(now = new Date()) {
     console.log(`[Scheduler] Interval check-in complete: ${success} success, ${failed} failed`);
   } catch (err) {
     console.error('[Scheduler] Interval check-in error:', err);
+    return;
   }
+
+  await remindWaitingManualCheckins();
 
   // 发出后必须重挂：本轮的 lastCheckinAt / attempt 时刻都变了，下次到期时刻随之改变。
   await armNextIntervalPass(new Date());

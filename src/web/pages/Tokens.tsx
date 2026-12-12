@@ -1,3 +1,4 @@
+import { formInputStyle } from '../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
@@ -769,16 +770,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     });
   }, []);
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%',
-    padding: '10px 14px',
-    border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-sm)',
-    fontSize: 13,
-    outline: 'none',
-    background: 'var(--color-bg)',
-    color: 'var(--color-text-primary)',
-  };
+  const inputStyle = formInputStyle;
 
   const sectionCardStyle: React.CSSProperties = {
     display: 'flex',
@@ -994,7 +986,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
               <div style={sectionLabelStyle}>基本信息</div>
               <ResponsiveFormGrid>
                 <div>
-                  <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>令牌名称</div>
+                  <div className="field-label">令牌名称</div>
                   <input
                     placeholder="令牌名称"
                     value={editForm.name}
@@ -1003,7 +995,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                   />
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>分组</div>
+                  <div className="field-label">分组</div>
                   <ModernSelect
                     value={editForm.group || 'default'}
                     onChange={(nextValue) => setEditForm((prev) => ({ ...prev, group: nextValue || 'default' }))}
@@ -1016,7 +1008,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                   />
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}>
-                  <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>令牌值</div>
+                  <div className="field-label">令牌值</div>
                   <textarea
                     placeholder={editingTokenValueLoading ? '令牌加载中...' : '令牌值'}
                     value={editForm.token}
@@ -1105,7 +1097,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       >
         <ResponsiveFormGrid>
           <div style={{ gridColumn: '1 / -1' }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>所属账号</div>
+            <div className="field-label">所属账号</div>
             <ModernSelect
               value={String(form.accountId || 0)}
               onChange={(nextValue) => {
@@ -1140,7 +1132,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
             </div>
           ) : null}
           <div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>令牌名称（可选）</div>
+            <div className="field-label">令牌名称（可选）</div>
             <input
               value={form.name}
               onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
@@ -1149,7 +1141,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
             />
           </div>
           <div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>分组</div>
+            <div className="field-label">分组</div>
             <ModernSelect
               value={form.group || ''}
               onChange={(nextValue) => setForm((prev) => ({ ...prev, group: nextValue }))}
@@ -1180,7 +1172,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
             )}
           </div>
           <div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>过期时间（可选）</div>
+            <div className="field-label">过期时间（可选）</div>
             <input
               type="datetime-local"
               value={form.expiredTime}
@@ -1189,7 +1181,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
             />
           </div>
           <div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>IP 白名单（可选）</div>
+            <div className="field-label">IP 白名单（可选）</div>
             <input
               value={form.allowIps}
               onChange={(e) => setForm((prev) => ({ ...prev, allowIps: e.target.value }))}
@@ -1368,7 +1360,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                 </th>
                 <th>令牌名称</th>
                 <th>令牌值</th>
-                <th>来源站点</th>
+                <th className="token-site-cell">来源站点</th>
                 <th>账号</th>
                 <th>分组</th>
                 <th>状态</th>
@@ -1403,7 +1395,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                     </td>
                     <td style={{ fontWeight: 600 }}>{token.name || '-'}</td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{token.tokenMasked || '***'}</td>
-                    <td>
+                    <td className="token-site-cell">
                       {token.site?.url ? (
                         <a
                           href={token.site.url}
@@ -1412,12 +1404,12 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                           className="badge-link"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <span className="badge badge-muted" style={{ fontSize: 11 }}>
+                          <span className="badge badge-muted token-site-badge" title={token.site?.name || 'unknown'} style={{ fontSize: 11 }}>
                             {token.site?.name || 'unknown'}
                           </span>
                         </a>
                       ) : (
-                        <span className="badge badge-muted" style={{ fontSize: 11 }}>
+                        <span className="badge badge-muted token-site-badge" title={token.site?.name || 'unknown'} style={{ fontSize: 11 }}>
                           {token.site?.name || 'unknown'}
                         </span>
                       )}

@@ -23,14 +23,14 @@ into <strong>one API Key, one endpoint</strong>, with automatic model discovery,
 --><a href="https://github.com/cita-777/metapi/stargazers">
   <img alt="GitHub Stars" src="https://img.shields.io/github/stars/cita-777/metapi?style=flat&logo=github&label=Stars">
 </a><!--
+--><a href="https://github.com/cita-777/metapi/graphs/contributors">
+  <img alt="Contributors" src="https://img.shields.io/github/contributors/cita-777/metapi?style=flat">
+</a><!--
 --><a href="https://deepwiki.com/cita-777/metapi">
   <img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg">
 </a><!--
 --><a href="https://hub.docker.com/r/1467078763/metapi">
   <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/1467078763/metapi?style=flat&logo=docker&label=Docker%20Pulls">
-</a><!--
---><a href="https://hub.docker.com/r/1467078763/metapi">
-  <img alt="Docker Image" src="https://img.shields.io/badge/docker-1467078763%2Fmetapi-blue?logo=docker&style=flat">
 </a><!--
 --><a href="LICENSE">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-brightgreen?style=flat">
@@ -42,6 +42,10 @@ into <strong>one API Key, one endpoint</strong>, with automatic model discovery,
 </a><!--
 --><a href="https://render.com/deploy?repo=https://github.com/cita-777/metapi">
   <img alt="Deploy to Render" src="https://render.com/images/deploy-to-render-button.svg" height="28">
+</a>
+<!--
+--><a href="https://zop.dev/zopday/app/deploy?image=1467078763/metapi:latest&port=4000">
+  <img alt="Deploy on ZopDay" src="https://zop.dev/deploytozopday-inkhard.svg" height="28">
 </a>
 </p>
 
@@ -92,6 +96,8 @@ The AI ecosystem is seeing a growing number of aggregation relay stations based 
 - [Veloera](https://github.com/Veloera/Veloera)
 - [AnyRouter](https://anyrouter.top) — Universal routing platform
 - [Sub2API](https://github.com/Wei-Shaw/sub2api) — Subscription-based relay
+- [OrcaRouter](https://www.orcarouter.ai) — OpenAI-compatible gateway with built-in agent security
+- [Cheaper Inference](https://cheaperinference.com) — OpenAI-compatible LLM gateway
 
 | Pain Point | How Metapi Solves It |
 | --- | --- |
@@ -101,6 +107,24 @@ The AI ecosystem is seeing a growing number of aggregation relay stations based 
 | Balances scattered everywhere | **Centralized dashboard** — at-a-glance overview with low-balance alerts |
 | Daily check-ins across sites | **Auto check-in** — scheduled execution with reward tracking |
 | Don't know which site has which models | **Auto model discovery** — new upstream models appear with zero config |
+
+---
+
+<a id="sponsors"></a>
+## ❤️ Sponsors
+
+Thank you to all our sponsors for supporting the project's long-term feature development and maintenance. We are also grateful to every user, contributor, and community member for using, testing, sharing, and improving Metapi.
+
+<div>
+  <p>
+    <a href="https://www.ipwo.net/?ref=githubmetapi">
+      <img src="docs/sponsors/ipwo.png" alt="IPWO Residential Proxies" width="100%">
+    </a>
+  </p>
+  <p>
+    IPWO covers 195+ regions with dynamic residential proxies, static residential proxies, and unlimited residential proxies supporting HTTP, HTTPS, and SOCKS5 protocols. Built for AI developers and API applications requiring multi-region network access, ideal for AI model calls, API access, automation, and data scraping. Free testing available with exclusive promo code: <code>0205</code>. Welcome to explore via the <a href="https://www.ipwo.net/?ref=githubmetapi">exclusive link</a>.
+  </p>
+</div>
 
 ---
 
@@ -219,8 +243,10 @@ The AI ecosystem is seeing a growing number of aggregation relay stations based 
 | **Veloera** | `veloera` | API gateway platform |
 | **AnyRouter** | `anyrouter` | Universal routing platform |
 | **Sub2API** | `sub2api` | Subscription-based relay |
+| **OrcaRouter** | `orcarouter` | Official OpenAI-compatible gateway |
+| **Cheaper Inference** | `cheaperinference` | Official OpenAI-compatible gateway |
 
-Adapters cover shared capabilities such as model discovery, balance access, token management, and proxy integration; login, check-in, and user-info flows vary by platform.
+Adapters cover shared capabilities such as model discovery and proxy integration; balance access and token management are available only where the upstream exposes those APIs (OrcaRouter and Cheaper Inference currently do not); login, check-in, and user-info flows vary by platform.
 
 ### Account & Token Management
 
@@ -296,7 +322,7 @@ Alert scenarios: low balance warning, site/account anomalies, check-in failures,
 ### Lightweight Deployment
 
 - **Single Docker container** with a default local data directory, plus optional external MySQL / PostgreSQL runtime DB
-- Docker images support `amd64`, `arm64`, and `armv7l` (`linux/arm/v7`) server deployments
+- Docker images and server Release Bundles support `amd64` and `arm64` deployments
 - Full data import/export for worry-free migration
 
 ---
@@ -316,6 +342,7 @@ services:
       - "4000:4000"
     volumes:
       - ./data:/app/data
+      - ./runtime:/app/runtime
     environment:
       AUTH_TOKEN: ${AUTH_TOKEN:?AUTH_TOKEN is required}
       PROXY_TOKEN: ${PROXY_TOKEN:?PROXY_TOKEN is required}
@@ -323,6 +350,8 @@ services:
       BALANCE_REFRESH_CRON: "0 * * * *"
       PORT: ${PORT:-4000}
       DATA_DIR: /app/data
+      UPDATE_CENTER_RUNTIME_DIR: /app/runtime
+      UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
       TZ: ${TZ:-Asia/Shanghai}
     restart: unless-stopped
 EOF
@@ -344,7 +373,9 @@ docker run -d --name metapi \
   -e AUTH_TOKEN=your-admin-token \
   -e PROXY_TOKEN=your-proxy-sk-token \
   -e TZ=Asia/Shanghai \
+  -e UPDATE_CENTER_RUNTIME_PERSISTENT=true \
   -v ./data:/app/data \
+  -v ./runtime:/app/runtime \
   --restart unless-stopped \
   1467078763/metapi:latest
 ```
@@ -354,8 +385,8 @@ docker run -d --name metapi \
 After starting, visit `http://localhost:4000` and log in with your `AUTH_TOKEN`!
 
 > [!NOTE]
-> Docker images support `amd64`, `arm64`, and `armv7l` (`linux/arm/v7`) server deployments.
-> Current `armv7l` support is limited to server / Docker usage and does not include Electron desktop packaging support.
+> Docker images and server Release Bundles support `amd64` and `arm64` server deployments.
+> The in-app updater requires a persistent `/app/runtime` volume for atomic switching and rollback.
 
 <!-- markdownlint-disable-next-line MD028 -->
 > [!IMPORTANT]
@@ -413,6 +444,8 @@ For Docker Compose, desktop installers, reverse proxy, upgrades, and database op
 | `PROXY_TOKEN` | Proxy API Bearer Token (**must change**) | `change-me-proxy-sk-token` |
 | `PORT` | Service listening port | `4000` |
 | `DATA_DIR` | Data directory for local runtime data | `./data` |
+| `UPDATE_CENTER_RUNTIME_DIR` | Runtime directory for in-app upgrades | `./runtime` |
+| `UPDATE_CENTER_RUNTIME_PERSISTENT` | Mark the runtime volume persistent and enable upgrade capability | `false` |
 | `TZ` | Timezone | `Asia/Shanghai` |
 | `ACCOUNT_CREDENTIAL_SECRET` | Account credential encryption key | Defaults to `AUTH_TOKEN` |
 
@@ -579,18 +612,15 @@ Thanks to everyone who has contributed code, bug reports, ideas, and real-world 
 
 Special thanks to all contributors:
 
-<!-- metapi-contributors:start -->
-<p align="left">
-  <a href="https://github.com/cita-777"><img src="https://avatars.githubusercontent.com/u/177306803?v=4&s=48" width="48" height="48" alt="cita-777" title="cita-777"/></a> <a href="https://github.com/Hureru"><img src="https://avatars.githubusercontent.com/u/121702350?v=4&s=48" width="48" height="48" alt="Hureru" title="Hureru"/></a> <a href="https://github.com/bnvnvnv"><img src="https://avatars.githubusercontent.com/u/4243616?v=4&s=48" width="48" height="48" alt="bnvnvnv" title="bnvnvnv"/></a> <a href="https://github.com/ksmaze"><img src="https://avatars.githubusercontent.com/u/480916?v=4&s=48" width="48" height="48" alt="ksmaze" title="ksmaze"/></a> <a href="https://github.com/DeliciousBuding"><img src="https://avatars.githubusercontent.com/u/101502465?v=4&s=48" width="48" height="48" alt="DeliciousBuding" title="DeliciousBuding"/></a> <a href="https://github.com/Shinku-Chen"><img src="https://avatars.githubusercontent.com/u/17696928?v=4&s=48" width="48" height="48" alt="Shinku-Chen" title="Shinku-Chen"/></a> <a href="https://github.com/weijiafu14"><img src="https://avatars.githubusercontent.com/u/17469139?v=4&s=48" width="48" height="48" alt="weijiafu14" title="weijiafu14"/></a> <a href="https://github.com/ShicYang"><img src="https://avatars.githubusercontent.com/u/61652316?v=4&s=48" width="48" height="48" alt="ShicYang" title="ShicYang"/></a> <a href="https://github.com/Babylonehy"><img src="https://avatars.githubusercontent.com/u/30937892?v=4&s=48" width="48" height="48" alt="Babylonehy" title="Babylonehy"/></a> <a href="https://github.com/zmoon460"><img src="https://avatars.githubusercontent.com/u/42328751?v=4&s=48" width="48" height="48" alt="zmoon460" title="zmoon460"/></a>
-  <a href="https://github.com/Brucents"><img src="https://avatars.githubusercontent.com/u/81791987?v=4&s=48" width="48" height="48" alt="Brucents" title="Brucents"/></a> <a href="https://github.com/ImgBotApp"><img src="https://avatars.githubusercontent.com/u/31427850?v=4&s=48" width="48" height="48" alt="ImgBotApp" title="ImgBotApp"/></a> <a href="https://github.com/Zhou-Ruichen"><img src="https://avatars.githubusercontent.com/u/191002401?v=4&s=48" width="48" height="48" alt="Zhou-Ruichen" title="Zhou-Ruichen"/></a> <a href="https://github.com/nodca"><img src="https://avatars.githubusercontent.com/u/96775880?v=4&s=48" width="48" height="48" alt="nodca" title="nodca"/></a> <a href="https://github.com/puyujian"><img src="https://avatars.githubusercontent.com/u/46592377?v=4&s=48" width="48" height="48" alt="puyujian" title="puyujian"/></a> <a href="https://github.com/rcocco"><img src="https://avatars.githubusercontent.com/u/46603462?v=4&s=48" width="48" height="48" alt="rcocco" title="rcocco"/></a> <a href="https://github.com/xuyufengfei"><img src="https://avatars.githubusercontent.com/u/188047874?v=4&s=48" width="48" height="48" alt="xuyufengfei" title="xuyufengfei"/></a>
-</p>
-<!-- metapi-contributors:end -->
+<a href="https://github.com/cita-777/metapi/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=cita-777/metapi" alt="Contributors" />
+</a>
 
 ---
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=cita-777/metapi&type=date&legend=top-left&v=2)](https://www.star-history.com/#cita-777/metapi&type=date&legend=top-left)
+[![Star History Chart](https://star-history.dera.page/svg?repos=cita-777/metapi&type=date&legend=top-left&v=2)](https://star-history.dera.page/#cita-777/metapi&type=date&legend=top-left)
 
 ---
 

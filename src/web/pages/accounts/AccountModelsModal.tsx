@@ -196,10 +196,7 @@ export default function AccountModelsModal({
                           {model.latencyMs}ms
                         </span>
                       ) : null}
-                      {model.isManual ? (
-                        <span className="badge badge-info" style={{ fontSize: 10, flexShrink: 0, padding: '0 4px' }}>手动</span>
-                      ) : null}
-                      {isDisabled ? (
+                                            {isDisabled ? (
                         <span className="badge badge-error" style={{ fontSize: 10, flexShrink: 0 }}>已禁用</span>
                       ) : null}
                       {model.isManual ? (
@@ -242,7 +239,7 @@ export default function AccountModelsModal({
               <button
                 disabled={!modelModal.manualModelsInput.trim() || modelModal.addingManualModels}
                 onClick={() => void onAddManualModels()}
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary btn-compact"
                 style={{ whiteSpace: 'nowrap' }}
               >
                 {modelModal.addingManualModels ? <span className="spinner spinner-sm" /> : '添加'}

@@ -6,16 +6,22 @@ export const sites = sqliteTable('sites', {
   name: text('name').notNull(),
   url: text('url').notNull(),
   externalCheckinUrl: text('external_checkin_url'),
-  platform: text('platform').notNull(), // 'new-api' | 'one-api' | 'veloera' | 'one-hub' | 'done-hub' | 'sub2api' | 'openai' | 'claude' | 'gemini' | 'codex' | 'gemini-cli' | 'antigravity'
+  checkinPreset: text('checkin_preset').notNull().default('auto'),
+  // 规范化的检测结果 JSON，不保存上游原始响应。
+  checkinDetection: text('checkin_detection'),
+  platform: text('platform').notNull(), // 'new-api' | 'one-api' | 'veloera' | 'one-hub' | 'done-hub' | 'sub2api' | 'orcarouter' | 'cheaperinference' | 'openai' | 'claude' | 'gemini' | 'codex' | 'gemini-cli' | 'antigravity'
   proxyUrl: text('proxy_url'),
   useSystemProxy: integer('use_system_proxy', { mode: 'boolean' }).default(false),
   // 引用 proxy_pool.id；null=未选择。方言升级 SQL 不补外键，引用完整性由 proxyPoolService 维护。
   proxyId: integer('proxy_id'),
   customHeaders: text('custom_headers'),
+  customHeadersOverrideRequestHeaders: integer('custom_headers_override_request_headers', { mode: 'boolean' }).default(false),
   status: text('status').notNull().default('active'), // 'active' | 'disabled'
   isPinned: integer('is_pinned', { mode: 'boolean' }).default(false),
   sortOrder: integer('sort_order').default(0),
   globalWeight: real('global_weight').default(1),
+  // 站点级请求并发上限，0 表示不限制。
+  maxConcurrency: integer('max_concurrency').notNull().default(0),
   apiKey: text('api_key'),
   postRefreshProbeEnabled: integer('post_refresh_probe_enabled', { mode: 'boolean' }).default(false),
   postRefreshProbeModel: text('post_refresh_probe_model').default(''),
@@ -134,6 +140,9 @@ export const checkinLogs = sqliteTable('checkin_logs', {
   status: text('status').notNull(), // 'success' | 'failed' | 'skipped'
   message: text('message'),
   reward: text('reward'),
+  presetId: text('preset_id'),
+  rewardKind: text('reward_kind', { enum: ['balance', 'points', 'welfare', 'expiring'] }),
+  verificationState: text('verification_state', { enum: ['verified', 'unverified', 'not_applicable'] }),
   createdAt: text('created_at').default(sql`(datetime('now'))`),
 }, (table) => ({
   accountCreatedIdx: index('checkin_logs_account_created_at_idx').on(table.accountId, table.createdAt),

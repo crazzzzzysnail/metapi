@@ -57,6 +57,7 @@ const accountHealthRefreshPayloadSchema = z.object({
 }).passthrough();
 
 const accountLoginPayloadSchema = z.object({
+  accountId: z.number().int().positive().optional(),
   siteId: z.number().int().positive(),
   username: z.string(),
   password: z.string(),
@@ -73,16 +74,11 @@ const accountManualModelsPayloadSchema = z.object({
   models: z.array(z.string()).optional(),
 }).passthrough();
 
-const accountManualModelDeletePayloadSchema = z.object({
-  modelName: z.string().optional(),
-}).passthrough();
-
 export type AccountBatchPayload = z.output<typeof accountBatchPayloadSchema>;
 export type AccountCreatePayload = z.output<typeof accountCreatePayloadSchema>;
 export type AccountHealthRefreshPayload = z.output<typeof accountHealthRefreshPayloadSchema>;
 export type AccountLoginPayload = z.output<typeof accountLoginPayloadSchema>;
 export type AccountManualModelsPayload = z.output<typeof accountManualModelsPayloadSchema>;
-export type AccountManualModelDeletePayload = z.output<typeof accountManualModelDeletePayloadSchema>;
 export type AccountRebindSessionPayload = z.output<typeof accountRebindSessionPayloadSchema>;
 export type AccountUpdatePayload = z.output<typeof accountUpdatePayloadSchema>;
 export type AccountVerifyTokenPayload = z.output<typeof accountVerifyTokenPayloadSchema>;
@@ -216,9 +212,4 @@ export function parseAccountVerifyTokenPayload(input: unknown):
 export function parseAccountManualModelsPayload(input: unknown):
 { success: true; data: AccountManualModelsPayload } | { success: false; error: string } {
   return parseAccountsPayload(accountManualModelsPayloadSchema, input);
-}
-
-export function parseAccountManualModelDeletePayload(input: unknown):
-{ success: true; data: AccountManualModelDeletePayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountManualModelDeletePayloadSchema, input);
 }

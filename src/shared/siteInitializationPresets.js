@@ -78,6 +78,18 @@ const DOUBAO_CODING_RECOMMENDED_MODELS = Object.freeze([
   'doubao-seed-2.0-pro',
 ]);
 
+const ORCAROUTER_RECOMMENDED_MODELS = Object.freeze([
+  'orcarouter/auto',
+]);
+
+const INFISTAR_RECOMMENDED_MODELS = Object.freeze([
+  'qwen-plus',
+]);
+
+const CHEAPERINFERENCE_RECOMMENDED_MODELS = Object.freeze([
+  'gpt-5.4-mini',
+]);
+
 const SITE_INITIALIZATION_PRESETS = Object.freeze([
   Object.freeze({
     id: 'codingplan-openai',
@@ -272,6 +284,51 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     docsUrl: 'https://www.volcengine.com/docs/82379/2205646?lang=zh',
     matches(url) {
       return matchesHostAndPaths(url, 'ark.cn-beijing.volces.com', ['/api/coding/v3']);
+    },
+  }),
+  Object.freeze({
+    id: 'orcarouter-openai',
+    label: 'OrcaRouter / OpenAI',
+    providerLabel: 'OrcaRouter',
+    description: '适合 OrcaRouter 官方 OpenAI 兼容入口，用 sk-orca- API Key 直连网关并享受统一安全管控。',
+    platform: 'orcarouter',
+    defaultUrl: 'https://api.orcarouter.ai/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: true,
+    recommendedModels: ORCAROUTER_RECOMMENDED_MODELS,
+    docsUrl: 'https://www.orcarouter.ai',
+    matches(url) {
+      return matchesHostAndPaths(url, 'api.orcarouter.ai', ['/', '/v1']);
+    },
+  }),
+  Object.freeze({
+    id: 'infistar-openai',
+    label: '无限星河',
+    providerLabel: '无限星河',
+    description: '适合无限星河 OpenAI 兼容入口，支持通过一个 API Key 接入多家主流模型；模型以当前 API Key 的实时模型列表为准。',
+    platform: 'openai',
+    defaultUrl: 'https://infistar.cc/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: INFISTAR_RECOMMENDED_MODELS,
+    docsUrl: 'https://doc.infistar.cc/api-overview',
+    matches(url) {
+      return matchesHostAndPaths(url, 'infistar.cc', ['/', '/v1']);
+    },
+  }),
+  Object.freeze({
+    id: 'cheaperinference-openai',
+    label: 'Cheaper Inference / OpenAI',
+    providerLabel: 'Cheaper Inference',
+    description: '适合 Cheaper Inference 官方 OpenAI 兼容入口，用 ci_live_ API Key 直连网关；模型以当前 API Key 的实时模型列表为准。',
+    platform: 'cheaperinference',
+    defaultUrl: 'https://api.cheaperinference.com/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: CHEAPERINFERENCE_RECOMMENDED_MODELS,
+    docsUrl: 'https://cheaperinference.com/docs',
+    matches(url) {
+      return matchesHostAndPaths(url, 'api.cheaperinference.com', ['/', '/v1']);
     },
   }),
 ]);

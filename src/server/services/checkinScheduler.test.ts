@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cronStopMock = vi.fn();
-const scheduleMock = vi.fn(() => ({
+const scheduleMock = vi.fn((_cronExpr: string, _task: () => Promise<void>) => ({
   stop: cronStopMock,
 }));
 const validateMock = vi.fn(() => true);
@@ -12,8 +12,8 @@ const schedulerRoleAllowedMock = vi.fn(() => true);
 
 vi.mock('node-cron', () => ({
   default: {
-    schedule: (...args: unknown[]) => scheduleMock(...args),
-    validate: (...args: unknown[]) => validateMock(...args),
+    schedule: scheduleMock,
+    validate: validateMock,
   },
 }));
 

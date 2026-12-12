@@ -2,27 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-describe('docker workflows', () => {
-  it('publishes armv7 docker images in ci and release workflows', () => {
-    const ciWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-    const releaseWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
+describe('docker and release workflows', () => {
+  it('uses Node 22 and publishes amd64, arm64 and armv7 images', () => {
+    const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
+    const ghcrWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/publish-ghcr.yml'), 'utf8');
 
-    expect(ciWorkflow).toContain('arch: armv7');
-    expect(ciWorkflow).toContain('platform: linux/arm/v7');
-    expect(ciWorkflow).toContain('"${tag}-armv7"');
-
-    expect(releaseWorkflow).toContain('arch: armv7');
-    expect(releaseWorkflow).toContain('platform: linux/arm/v7');
-    expect(releaseWorkflow).toContain('"${tag}-armv7"');
+    expect(dockerfile).toContain('FROM node:22-bookworm-slim AS builder');
+    expect(dockerfile).toContain('FROM node:22-bookworm-slim');
+    expect(ghcrWorkflow).toContain('linux/arm/v7');
   });
 
-  it('derives Docker Hub image names from the configured username secret', () => {
+  it('does not install cluster tooling in the server image', () => {
+    const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
+    expect(dockerfile).not.toMatch(/KUBECTL_VERSION|HELM_VERSION|dl\.k8s\.io|get\.helm\.sh/i);
+    expect(dockerfile).toContain('npm prune --omit=dev');
+  });
+
+  it('derives image names from the configured Docker Hub secret', () => {
     const ciWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
     const releaseWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
-
     expect(ciWorkflow).toContain('DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/metapi');
-    expect(ciWorkflow).not.toContain('images: 1467078763/metapi');
-
     expect(releaseWorkflow).toContain('DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/metapi');
     expect(releaseWorkflow).not.toContain('1467078763/metapi');
   });

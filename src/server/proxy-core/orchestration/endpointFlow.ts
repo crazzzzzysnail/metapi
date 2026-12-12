@@ -16,7 +16,7 @@ export type BuiltEndpointRequest = {
   headers: Record<string, string>;
   body: Record<string, unknown>;
   runtime?: {
-    executor: 'default' | 'codex' | 'gemini-cli' | 'antigravity' | 'claude';
+    executor: 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude';
     modelName?: string;
     stream?: boolean;
     oauthProjectId?: string | null;
@@ -107,9 +107,12 @@ async function runEndpointFlowHook<T>(
 }
 
 export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Promise<EndpointFlowResult> {
-  const endpointCandidates = input.endpointCandidates.filter((endpoint) => (
+  const compatibleCandidates = input.endpointCandidates.filter((endpoint) => (
     isFixedUpstreamUrlCompatible(input.siteUrl, endpointCompatibilityPath(endpoint))
   ));
+  const endpointCandidates = compatibleCandidates.length === input.endpointCandidates.length
+    ? input.endpointCandidates
+    : compatibleCandidates;
   const endpointCount = endpointCandidates.length;
   if (endpointCount <= 0) {
     if (input.endpointCandidates.length > 0) {

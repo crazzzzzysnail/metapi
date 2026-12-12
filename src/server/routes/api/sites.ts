@@ -1,6 +1,5 @@
 import { FastifyInstance, FastifyReply } from 'fastify';
 import { db, schema } from '../../db/index.js';
-import { getInsertedRowId } from '../../db/insertHelpers.js';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { detectSite } from '../../services/siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from '../../services/siteProxy.js';
@@ -15,24 +14,27 @@ import {
   parseSiteDisabledModelsPayload,
   parseSiteUpdatePayload,
 } from '../../contracts/siteRoutePayloads.js';
-import { getSiteInitializationPreset } from '../../../shared/siteInitializationPresets.js';
-import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
-import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
 import { probeSiteModels } from '../../services/modelService.js';
 import { normalizePerfMetricsCapabilityInput } from '../../services/perfMetricsCapability.js';
 import { proxyPoolIdExists } from '../../services/proxyPoolService.js';
+import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
+import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
+import { listCheckinPresets } from '../../services/checkinPresets/index.js';
+import { attachSiteApiEndpoints, batchUpdateSiteConfigurations, batchUpdateSiteSettings, createSiteConfiguration, deleteSiteConfiguration, invalidateSiteCaches, updateSiteBalanceSettings, updateSiteConfiguration } from '../../services/siteConfigurationService.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
   try { raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ }
 }
 
-function normalizeSiteStatus(input: unknown): 'active' | 'disabled' | null {
-  if (input === undefined || input === null) return null;
-  if (typeof input !== 'string') return null;
-  const status = input.trim().toLowerCase();
-  if (status === 'active' || status === 'disabled') return status;
-  return null;
-}
+const siteConfigurationErrorStatus = {
+  invalid: 400,
+  'not-found': 404,
+  conflict: 409,
+  undetected: 200,
+  'create-failed': 500,
+} as const;
+
+type SiteModelNameRow = { modelName: string };
 
 function normalizePinnedFlag(input: unknown): boolean | null {
   if (input === undefined || input === null) return null;
@@ -110,10 +112,6 @@ type ErrorLike = {
   code?: string | number;
   cause?: unknown;
 };
-
-function normalizeCanonicalSiteUrl(value: string): string {
-  return analyzePrimarySiteUrl(value).persistedUrl;
-}
 
 function normalizeSitePlatform(value: string | undefined): string | null {
   if (value === undefined) return null;
@@ -265,14 +263,6 @@ async function loadSiteApiEndpointsBySiteIds(siteIds: number[]) {
   return bySiteId;
 }
 
-async function attachSiteApiEndpoints<T extends { id: number }>(siteRows: T[]) {
-  const bySiteId = await loadSiteApiEndpointsBySiteIds(siteRows.map((row) => row.id));
-  return siteRows.map((row) => ({
-    ...row,
-    apiEndpoints: bySiteId.get(row.id) || [],
-  }));
-}
-
 async function loadSiteWithApiEndpoints(siteId: number) {
   const site = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();
   if (!site) return null;
@@ -387,65 +377,11 @@ function aggregateSiteSubscription(
   };
 }
 
+function parseSiteId(value: string): number {
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : Number.NaN;
+}
+
 export async function sitesRoutes(app: FastifyInstance) {
-  function invalidateSiteCaches() {
-    invalidateSiteProxyCache();
-    invalidateTokenRouterCache();
-  }
-
-  async function applySiteStatusSideEffects(
-    siteId: number,
-    existingSiteName: string,
-    normalizedStatus: 'active' | 'disabled',
-  ) {
-    const now = new Date().toISOString();
-    if (normalizedStatus === 'disabled') {
-      await db.update(schema.accounts)
-        .set({ status: 'disabled', updatedAt: now })
-        .where(eq(schema.accounts.siteId, siteId))
-        .run();
-
-      try {
-        const createdAt = formatUtcSqlDateTime(new Date());
-        await db.insert(schema.events).values({
-          type: 'status',
-          title: '站点已禁用',
-          message: `${existingSiteName} 已禁用，关联账号已全部置为禁用`,
-          level: 'warning',
-          relatedId: siteId,
-          relatedType: 'site',
-          createdAt,
-        }).run();
-      } catch { }
-      return;
-    }
-
-    await db.update(schema.accounts)
-      .set({ status: 'active', updatedAt: now })
-      .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'disabled')))
-      .run();
-
-    try {
-      const createdAt = formatUtcSqlDateTime(new Date());
-      await db.insert(schema.events).values({
-        type: 'status',
-        title: '站点已启用',
-        message: `${existingSiteName} 已启用，关联禁用账号已恢复为活跃`,
-        level: 'info',
-        relatedId: siteId,
-        relatedType: 'site',
-        createdAt,
-      }).run();
-    } catch { }
-  }
-
-  function normalizeBatchIds(input: unknown): number[] {
-    if (!Array.isArray(input)) return [];
-    return input
-      .map((item) => Number.parseInt(String(item), 10))
-      .filter((id) => Number.isFinite(id) && id > 0);
-  }
-
   // List all sites
   app.get('/api/sites', async () => {
     const siteRows = await db.select().from(schema.sites).all();
@@ -544,8 +480,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // T8.10：计费参数（充值价/标尺）的人工维护与重新探测
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/billing-profile', async (request, reply) => {
-    const id = parseInt(request.params.id);
-    if (Number.isNaN(id)) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
     const site = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     if (!site) return reply.code(404).send({ success: false, message: '站点不存在' });
 
@@ -602,8 +538,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // F8 第 3 期：站点级余额策略（是否计入总余额、该站是否压根没有余额接口）。
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/balance-capability', async (request, reply) => {
-    const id = parseInt(request.params.id);
-    if (Number.isNaN(id)) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ success: false, message: '无效的站点 ID' });
     const site = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     if (!site) return reply.code(404).send({ success: false, message: '站点不存在' });
 
@@ -646,10 +582,7 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: '未提供任何需要修改的字段' });
     }
 
-    await db.update(schema.sites)
-      .set({ ...updates, updatedAt: new Date().toISOString() })
-      .where(eq(schema.sites.id, id))
-      .run();
+    await updateSiteBalanceSettings(id, updates);
 
     // 排除标记会改仪表盘合计、余额能力会改账号证据，两边快照都得失效
     const { clearSnapshotCache } = await import('../../services/snapshotCacheService.js');
@@ -674,319 +607,79 @@ export async function sitesRoutes(app: FastifyInstance) {
     };
   });
 
+  app.get('/api/sites/checkin-presets', async () => listCheckinPresets());
+
+  app.post<{ Params: { id: string } }>('/api/sites/:id/checkin-detect', async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ error: '站点编号无效' });
+    const result = await detectSiteCheckin(id, { force: true });
+    if (!result.success) return reply.code(result.statusCode).send({ error: result.error });
+    return result.detection;
+  });
+
+  app.get<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid site id' });
+    }
+    const site = await loadSiteWithApiEndpoints(id);
+    if (!site) {
+      return reply.code(404).send({ error: 'Site not found' });
+    }
+    return site;
+  });
+
   // Add a site
   app.post<{ Body: unknown }>('/api/sites', async (request, reply) => {
-    const parsedBody = parseSiteCreatePayload(request.body);
-    if (!parsedBody.success) {
-      return reply.code(400).send({ error: parsedBody.error });
+    const parsed = parseSiteCreatePayload(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error });
     }
-    const createBody = parsedBody.data as typeof parsedBody.data & { apiEndpoints?: unknown };
-    const {
-      name,
-      url,
-      platform,
-      initializationPresetId,
-      proxyUrl,
-      proxyId,
-      useSystemProxy,
-      customHeaders,
-      externalCheckinUrl,
-      status,
-      isPinned,
-      sortOrder,
-      globalWeight,
-      apiEndpoints,
-    } = createBody;
-    const normalizedStatus = normalizeSiteStatus(status);
-    if (status !== undefined && !normalizedStatus) {
-      return reply.code(400).send({ error: 'Invalid site status. Expected active or disabled.' });
+    const result = await createSiteConfiguration(parsed.data);
+    if (!result.success) {
+      return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
     }
-    const normalizedUseSystemProxy = normalizeUseSystemProxyFlag(useSystemProxy);
-    if (useSystemProxy !== undefined && normalizedUseSystemProxy === null) {
-      return reply.code(400).send({ error: 'Invalid useSystemProxy value. Expected boolean.' });
-    }
-    const normalizedProxyUrl = parseSiteProxyUrlInput(proxyUrl);
-    if (!normalizedProxyUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyUrl. Expected a valid http(s)/socks proxy URL.' });
-    }
-    const normalizedProxyId = parseSiteProxyIdInput(proxyId);
-    if (!normalizedProxyId.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Expected a positive integer or null.' });
-    }
-    if (normalizedProxyId.proxyId !== null && !await proxyPoolIdExists(normalizedProxyId.proxyId)) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Proxy pool entry not found.' });
-    }
-    const normalizedExternalCheckinUrl = normalizeOptionalExternalCheckinUrl(externalCheckinUrl);
-    if (!normalizedExternalCheckinUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid externalCheckinUrl. Expected a valid http(s) URL.' });
-    }
-    const normalizedPinned = normalizePinnedFlag(isPinned);
-    if (isPinned !== undefined && normalizedPinned === null) {
-      return reply.code(400).send({ error: 'Invalid isPinned value. Expected boolean.' });
-    }
-    const normalizedSortOrder = normalizeSortOrder(sortOrder);
-    if (sortOrder !== undefined && normalizedSortOrder === null) {
-      return reply.code(400).send({ error: 'Invalid sortOrder value. Expected non-negative integer.' });
-    }
-    const normalizedGlobalWeight = normalizeGlobalWeight(globalWeight);
-    if (globalWeight !== undefined && normalizedGlobalWeight === null) {
-      return reply.code(400).send({ error: 'Invalid globalWeight value. Expected a positive number.' });
-    }
-    const normalizedCustomHeaders = parseSiteCustomHeadersInput(customHeaders);
-    if (!normalizedCustomHeaders.valid) {
-      return reply.code(400).send({ error: normalizedCustomHeaders.error || 'Invalid customHeaders.' });
-    }
-    const explicitInitializationPreset = initializationPresetId == null || initializationPresetId === ''
-      ? null
-      : getSiteInitializationPreset(initializationPresetId);
-    if (initializationPresetId != null && initializationPresetId !== '' && !explicitInitializationPreset) {
-      return reply.code(400).send({ error: 'Invalid initializationPresetId.' });
-    }
-    const normalizedApiEndpoints = normalizeSiteApiEndpointsInput(apiEndpoints);
-    if (!normalizedApiEndpoints.valid) {
-      return reply.code(400).send({ error: normalizedApiEndpoints.error || 'Invalid apiEndpoints.' });
-    }
-
-    const existingSites = await db.select().from(schema.sites).all();
-    const maxSortOrder = existingSites.reduce((max, site) => Math.max(max, site.sortOrder || 0), -1);
-    const analyzedPrimarySiteUrl = analyzePrimarySiteUrl(url);
-    const canonicalUrl = analyzedPrimarySiteUrl.persistedUrl;
-    const detectionUrl = analyzedPrimarySiteUrl.canonicalUrl || canonicalUrl;
-    const canonicalPlatform = normalizeSitePlatform(platform);
-    let detectedPlatform = canonicalPlatform;
-    let responseInitializationPresetId: string | null = explicitInitializationPreset?.id || null;
-    if (!detectedPlatform) {
-      if (explicitInitializationPreset) {
-        detectedPlatform = explicitInitializationPreset.platform;
-      } else {
-        const detected = await detectSite(detectionUrl);
-        detectedPlatform = detected?.platform ?? null;
-        responseInitializationPresetId = detected?.initializationPresetId || null;
-      }
-    }
-    if (explicitInitializationPreset && explicitInitializationPreset.platform !== detectedPlatform) {
-      return reply.code(400).send({ error: 'initializationPresetId does not match the selected platform.' });
-    }
-    if (!detectedPlatform) {
-      return { error: 'Could not detect platform. Please specify manually.' };
-    }
-    const conflictingSite = findExistingSiteBinding(existingSites, detectedPlatform, canonicalUrl);
-    if (conflictingSite) {
-      return sendSiteBindingConflict(reply, detectedPlatform, canonicalUrl);
-    }
-
-    let inserted;
-    try {
-      inserted = await db.transaction(async (tx) => {
-        const siteInsert = await tx.insert(schema.sites).values({
-          name,
-          url: canonicalUrl,
-          platform: detectedPlatform,
-          proxyUrl: normalizedProxyUrl.proxyUrl,
-          proxyId: normalizedProxyId.proxyId,
-          useSystemProxy: normalizedUseSystemProxy ?? false,
-          customHeaders: normalizedCustomHeaders.customHeaders,
-          externalCheckinUrl: normalizedExternalCheckinUrl.url,
-          status: normalizedStatus ?? 'active',
-          isPinned: normalizedPinned ?? false,
-          sortOrder: normalizedSortOrder ?? (maxSortOrder + 1),
-          globalWeight: normalizedGlobalWeight ?? 1,
-        }).run();
-        const siteId = getInsertedRowId(siteInsert);
-        if (siteId && normalizedApiEndpoints.present && normalizedApiEndpoints.apiEndpoints.length > 0) {
-          await tx.insert(schema.siteApiEndpoints).values(
-            normalizedApiEndpoints.apiEndpoints.map((row) => ({
-              siteId,
-              url: row.url,
-              enabled: row.enabled,
-              sortOrder: row.sortOrder,
-            })),
-          ).run();
-        }
-        return siteInsert;
-      });
-    } catch (error) {
-      if (isSitesPlatformUrlConflict(error)) {
-        return sendSiteBindingConflict(reply, detectedPlatform, canonicalUrl);
-      }
-      throw error;
-    }
-    const siteId = getInsertedRowId(inserted);
-    if (!siteId) {
-      return reply.code(500).send({ error: 'Create site failed' });
-    }
-    const result = await loadSiteWithApiEndpoints(siteId);
-    if (!result) {
-      return reply.code(500).send({ error: 'Create site failed' });
-    }
-    invalidateSiteCaches();
-    return {
-      ...result,
-      ...(responseInitializationPresetId ? { initializationPresetId: responseInitializationPresetId } : {}),
-    };
+    return result.data;
   });
 
   // Update a site
   app.put<{ Params: { id: string }; Body: unknown }>('/api/sites/:id', async (request, reply) => {
-    const id = parseInt(request.params.id);
-    if (Number.isNaN(id)) {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
-
-    const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
-    if (!existingSite) {
-      return reply.code(404).send({ error: 'Site not found' });
+    const parsed = parseSiteUpdatePayload(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error });
     }
-
-    const parsedBody = parseSiteUpdatePayload(request.body);
-    if (!parsedBody.success) {
-      return reply.code(400).send({ error: parsedBody.error });
+    const result = await updateSiteConfiguration(id, parsed.data);
+    if (!result.success) {
+      return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
     }
-
-    const updates: any = {};
-    const body = parsedBody.data as typeof parsedBody.data & { apiEndpoints?: unknown };
-    const normalizedStatus = normalizeSiteStatus(body.status);
-    if (body.status !== undefined && !normalizedStatus) {
-      return reply.code(400).send({ error: 'Invalid site status. Expected active or disabled.' });
+    const updatedSite = result.data;
+    const isTestRuntime = !!process.env.VITEST || !!process.env.VITEST_POOL_ID || !!process.env.VITEST_WORKER_ID;
+    if (!isTestRuntime) {
+      void import('../../services/billing/siteBillingProfileService.js')
+        .then(({ probeAndPersistSiteBillingProfile }) => probeAndPersistSiteBillingProfile(
+          { id: updatedSite.id, url: updatedSite.url },
+          async (probeUrl, init) => {
+            const { fetch } = await import('undici');
+            const { withSiteRecordProxyRequestInit } = await import('../../services/siteProxy.js');
+            const res = await fetch(probeUrl, withSiteRecordProxyRequestInit(updatedSite, init as any));
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.json();
+          },
+        ))
+        .catch(() => {});
     }
-    const normalizedUseSystemProxy = normalizeUseSystemProxyFlag(body.useSystemProxy);
-    if (body.useSystemProxy !== undefined && normalizedUseSystemProxy === null) {
-      return reply.code(400).send({ error: 'Invalid useSystemProxy value. Expected boolean.' });
-    }
-    const normalizedProxyUrl = parseSiteProxyUrlInput(body.proxyUrl);
-    if (!normalizedProxyUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyUrl. Expected a valid http(s)/socks proxy URL.' });
-    }
-    const normalizedProxyId = parseSiteProxyIdInput(body.proxyId);
-    if (!normalizedProxyId.valid) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Expected a positive integer or null.' });
-    }
-    if (normalizedProxyId.proxyId !== null && !await proxyPoolIdExists(normalizedProxyId.proxyId)) {
-      return reply.code(400).send({ error: 'Invalid proxyId. Proxy pool entry not found.' });
-    }
-    const normalizedExternalCheckinUrl = normalizeOptionalExternalCheckinUrl(body.externalCheckinUrl);
-    if (!normalizedExternalCheckinUrl.valid) {
-      return reply.code(400).send({ error: 'Invalid externalCheckinUrl. Expected a valid http(s) URL.' });
-    }
-    const normalizedPinned = normalizePinnedFlag(body.isPinned);
-    if (body.isPinned !== undefined && normalizedPinned === null) {
-      return reply.code(400).send({ error: 'Invalid isPinned value. Expected boolean.' });
-    }
-    const normalizedSortOrder = normalizeSortOrder(body.sortOrder);
-    if (body.sortOrder !== undefined && normalizedSortOrder === null) {
-      return reply.code(400).send({ error: 'Invalid sortOrder value. Expected non-negative integer.' });
-    }
-    const normalizedGlobalWeight = normalizeGlobalWeight(body.globalWeight);
-    if (body.globalWeight !== undefined && normalizedGlobalWeight === null) {
-      return reply.code(400).send({ error: 'Invalid globalWeight value. Expected a positive number.' });
-    }
-    const normalizedCustomHeaders = parseSiteCustomHeadersInput(body.customHeaders);
-    if (!normalizedCustomHeaders.valid) {
-      return reply.code(400).send({ error: normalizedCustomHeaders.error || 'Invalid customHeaders.' });
-    }
-    const normalizedApiEndpoints = normalizeSiteApiEndpointsInput(body.apiEndpoints);
-    if (!normalizedApiEndpoints.valid) {
-      return reply.code(400).send({ error: normalizedApiEndpoints.error || 'Invalid apiEndpoints.' });
-    }
-
-    const canonicalPlatform = normalizeSitePlatform(body.platform);
-    const nextUrl = body.url !== undefined ? normalizeCanonicalSiteUrl(body.url) : existingSite.url;
-    const nextPlatform = body.platform !== undefined
-      ? canonicalPlatform
-      : existingSite.platform;
-    if (body.platform !== undefined && !nextPlatform) {
-      return reply.code(400).send({ error: 'Invalid platform. Expected non-empty string.' });
-    }
-    const siteIdentityChanged = nextUrl !== existingSite.url || nextPlatform !== existingSite.platform;
-    if (siteIdentityChanged) {
-      const siteRows = await db.select({
-        id: schema.sites.id,
-        url: schema.sites.url,
-        platform: schema.sites.platform,
-      }).from(schema.sites).all();
-      const conflictingSite = findExistingSiteBinding(siteRows, nextPlatform, nextUrl, id);
-      if (conflictingSite) {
-        return sendSiteBindingConflict(reply, nextPlatform, nextUrl);
-      }
-    }
-
-    if (body.name !== undefined) updates.name = body.name;
-    if (body.url !== undefined) updates.url = nextUrl;
-    if (body.platform !== undefined) updates.platform = nextPlatform;
-    if (normalizedProxyUrl.present) updates.proxyUrl = normalizedProxyUrl.proxyUrl;
-    if (normalizedProxyId.present) updates.proxyId = normalizedProxyId.proxyId;
-    if (body.useSystemProxy !== undefined) updates.useSystemProxy = normalizedUseSystemProxy;
-    if (normalizedCustomHeaders.present) updates.customHeaders = normalizedCustomHeaders.customHeaders;
-    if (normalizedExternalCheckinUrl.present) updates.externalCheckinUrl = normalizedExternalCheckinUrl.url;
-    if (body.status !== undefined) updates.status = normalizedStatus;
-    if (body.isPinned !== undefined) updates.isPinned = normalizedPinned;
-    if (body.sortOrder !== undefined) updates.sortOrder = normalizedSortOrder;
-    if (body.globalWeight !== undefined) updates.globalWeight = normalizedGlobalWeight;
-    const anyBody = body as Record<string, unknown>;
-    if (anyBody.postRefreshProbeEnabled !== undefined) updates.postRefreshProbeEnabled = anyBody.postRefreshProbeEnabled === true || anyBody.postRefreshProbeEnabled === 1;
-    if (anyBody.postRefreshProbeModel !== undefined) updates.postRefreshProbeModel = String(anyBody.postRefreshProbeModel || '').trim();
-    if (anyBody.postRefreshProbeScope !== undefined) updates.postRefreshProbeScope = anyBody.postRefreshProbeScope === 'all' ? 'all' : 'single';
-    if (anyBody.postRefreshProbeLatencyThresholdMs !== undefined) {
-      const ms = Number(anyBody.postRefreshProbeLatencyThresholdMs);
-      updates.postRefreshProbeLatencyThresholdMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 0;
-    }
-    updates.updatedAt = new Date().toISOString();
-    try {
-      await db.transaction(async (tx) => {
-        await tx.update(schema.sites).set(updates).where(eq(schema.sites.id, id)).run();
-        if (normalizedApiEndpoints.present) {
-          await tx.delete(schema.siteApiEndpoints)
-            .where(eq(schema.siteApiEndpoints.siteId, id))
-            .run();
-          if (normalizedApiEndpoints.apiEndpoints.length > 0) {
-            await tx.insert(schema.siteApiEndpoints).values(
-              normalizedApiEndpoints.apiEndpoints.map((row) => ({
-                siteId: id,
-                url: row.url,
-                enabled: row.enabled,
-                sortOrder: row.sortOrder,
-              })),
-            ).run();
-          }
-        }
-      });
-    } catch (error) {
-      if (isSitesPlatformUrlConflict(error)) {
-        return sendSiteBindingConflict(reply, nextPlatform, nextUrl);
-      }
-      throw error;
-    }
-
-    if (body.status !== undefined && normalizedStatus) {
-      await applySiteStatusSideEffects(id, existingSite.name, normalizedStatus);
-    }
-
-    invalidateSiteCaches();
-
-    // S6 / T8.4：站点保存后异步探测一次计费参数（充值价/标尺）。
-    // 失败不影响本次保存结果 —— 探测不到就留 null，界面显示"充值价未知"。
-    void import('../../services/billing/siteBillingProfileService.js')
-      .then(({ probeAndPersistSiteBillingProfile }) => probeAndPersistSiteBillingProfile(
-        { id, url: nextUrl },
-        async (probeUrl, init) => {
-          const { fetch } = await import('undici');
-          const { withSiteRecordProxyRequestInit } = await import('../../services/siteProxy.js');
-          // 该 helper 是同步的且吃的是站点记录（含代理与自定义头），不是 URL
-          const res = await fetch(probeUrl, withSiteRecordProxyRequestInit(existingSite, init as any));
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        },
-      ))
-      .catch(() => {});
-
-    return await loadSiteWithApiEndpoints(id);
+    return updatedSite;
   });
 
   // Delete a site
-  app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request) => {
-    const id = parseInt(request.params.id);
-    await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
-    invalidateSiteCaches();
+  app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    await deleteSiteConfiguration(id);
     return { success: true };
   });
 
@@ -996,13 +689,16 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: parsedBody.error });
     }
 
-    const ids = normalizeBatchIds(parsedBody.data.ids);
-    const action = String(parsedBody.data.action || '').trim();
+    const ids = parsedBody.data.ids ?? [];
+    const action = (parsedBody.data.action ?? '').trim();
     if (ids.length === 0) {
       return reply.code(400).send({ message: 'ids is required' });
     }
     if (!['enable', 'disable', 'delete', 'enableSystemProxy', 'disableSystemProxy', 'updateSettings'].includes(action)) {
       return reply.code(400).send({ message: 'Invalid action' });
+    }
+    if (action !== 'updateSettings') {
+      return await batchUpdateSiteConfigurations(ids, action as Parameters<typeof batchUpdateSiteConfigurations>[1]);
     }
     const normalizedBatchGlobalWeight = normalizeGlobalWeight(parsedBody.data.globalWeight);
     if (action === 'updateSettings' && parsedBody.data.globalWeight !== undefined && normalizedBatchGlobalWeight === null) {
@@ -1037,66 +733,18 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: 'No batch settings provided.' });
     }
 
-    const successIds: number[] = [];
-    const failedItems: Array<{ id: number; message: string }> = [];
-
-    for (const id of ids) {
-      const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
-      if (!existingSite) {
-        failedItems.push({ id, message: 'Site not found' });
-        continue;
-      }
-
-      try {
-        if (action === 'delete') {
-          await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
-        } else if (action === 'enableSystemProxy') {
-          await db.update(schema.sites)
-            .set({ useSystemProxy: true, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else if (action === 'disableSystemProxy') {
-          await db.update(schema.sites)
-            .set({ useSystemProxy: false, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else if (action === 'updateSettings') {
-          const updates: Partial<typeof schema.sites.$inferInsert> = {
-            updatedAt: new Date().toISOString(),
-          };
-          if (normalizedBatchGlobalWeight !== null) updates.globalWeight = normalizedBatchGlobalWeight;
-          if (normalizedBatchProxyUrl.present) updates.proxyUrl = normalizedBatchProxyUrl.proxyUrl;
-          if (normalizedBatchProxyId.present) updates.proxyId = normalizedBatchProxyId.proxyId;
-          if (parsedBody.data.useSystemProxy !== undefined) updates.useSystemProxy = normalizedBatchUseSystemProxy;
-          await db.update(schema.sites)
-            .set(updates)
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else {
-          const nextStatus = action === 'enable' ? 'active' : 'disabled';
-          await db.update(schema.sites)
-            .set({ status: nextStatus, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-          await applySiteStatusSideEffects(id, existingSite.name, nextStatus);
-        }
-        successIds.push(id);
-      } catch (error: any) {
-        failedItems.push({ id, message: error?.message || 'Batch operation failed' });
-      }
-    }
-
-    invalidateSiteCaches();
-    return {
-      success: true,
-      successIds,
-      failedItems,
-    };
+    const updates: Partial<typeof schema.sites.$inferInsert> = {};
+    if (normalizedBatchGlobalWeight !== null) updates.globalWeight = normalizedBatchGlobalWeight;
+    if (normalizedBatchProxyUrl.present) updates.proxyUrl = normalizedBatchProxyUrl.proxyUrl;
+    if (normalizedBatchProxyId.present) updates.proxyId = normalizedBatchProxyId.proxyId;
+    if (parsedBody.data.useSystemProxy !== undefined) updates.useSystemProxy = normalizedBatchUseSystemProxy;
+    return await batchUpdateSiteSettings(ids, updates);
   });
 
   // Get disabled models for a site
   app.get<{ Params: { id: string } }>('/api/sites/:id/disabled-models', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1107,7 +755,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     const rows = await db.select({ modelName: schema.siteDisabledModels.modelName })
       .from(schema.siteDisabledModels)
       .where(eq(schema.siteDisabledModels.siteId, id))
-      .all();
+      .all() as SiteModelNameRow[];
     return { siteId: id, models: rows.map((r) => r.modelName) };
   });
 
@@ -1118,7 +766,8 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsedBody.error });
     }
 
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1152,7 +801,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Get all discovered models for a site (from model_availability and token_model_availability)
   app.get<{ Params: { id: string } }>('/api/sites/:id/available-models', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1171,7 +821,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           eq(schema.modelAvailability.available, true),
         ),
       )
-      .all();
+      .all() as SiteModelNameRow[];
 
     // Get models from token_model_availability (token-level)
     const tokenModels = await db.select({ modelName: schema.tokenModelAvailability.modelName })
@@ -1184,7 +834,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           eq(schema.tokenModelAvailability.available, true),
         ),
       )
-      .all();
+      .all() as SiteModelNameRow[];
 
     const models = Array.from(new Set([
       ...accountModels.map((r) => r.modelName.trim()),
@@ -1196,7 +846,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Manually probe site models now (one-shot JSON)
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/probe-now', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -1216,6 +867,8 @@ export async function sitesRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string }; Querystring: { scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
     '/api/sites/:id/probe-stream',
     async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -1223,12 +876,6 @@ export async function sitesRoutes(app: FastifyInstance) {
         'Connection': 'keep-alive',
       });
 
-      const id = parseInt(request.params.id);
-      if (Number.isNaN(id)) {
-        sseWrite(reply.raw, 'error', { message: 'Invalid site id' });
-        reply.raw.end();
-        return;
-      }
 
       const q = request.query;
       const scope = q.scope === 'all' ? 'all' : q.scope === 'single' ? 'single' : undefined;

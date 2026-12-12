@@ -8,7 +8,6 @@ import {
   type DragEvent,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
@@ -16,7 +15,6 @@ import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
 import ModernSelect from '../components/ModernSelect.js';
 import { useToast } from '../components/Toast.js';
-import { useAnimatedVisibility } from '../components/useAnimatedVisibility.js';
 import { useIsMobile } from '../components/useIsMobile.js';
 import OAuthModelsModal, { type OAuthModelItem } from './oauth/OAuthModelsModal.js';
 import {
@@ -559,61 +557,6 @@ function QuotaWindowRow({
       </div>
     </div>
   );
-}
-
-function SideDrawer({
-  open,
-  onClose,
-  title,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  title: ReactNode;
-  children: ReactNode;
-}) {
-  const presence = useAnimatedVisibility(open, 220);
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [open]);
-
-  if (!presence.shouldRender) return null;
-
-  const panel = (
-    <div
-      className={`modal-backdrop oauth-drawer-backdrop ${presence.isVisible ? '' : 'is-closing'}`.trim()}
-      onClick={onClose}
-    >
-      <div
-        className={`modal-content oauth-drawer-content ${presence.isVisible ? '' : 'is-closing'}`.trim()}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="modal-header oauth-drawer-header">
-          <div className="modal-title">{title}</div>
-          <button
-            type="button"
-            className="modal-close-button oauth-drawer-close"
-            onClick={onClose}
-            aria-label="关闭 OAuth 抽屉"
-          >
-            ×
-          </button>
-        </div>
-        <div className="modal-body oauth-drawer-body">
-          {children}
-        </div>
-      </div>
-    </div>
-  );
-
-  const portalTarget = typeof document !== 'undefined' ? document.body : null;
-  return portalTarget ? createPortal(panel, portalTarget) : panel;
 }
 
 export default function OAuthManagement() {
@@ -1738,7 +1681,7 @@ export default function OAuthManagement() {
                       >
                         {primaryTitle}
                       </button>
-                      <span className={`badge oauth-badge ${connection.provider === 'codex' ? 'badge-info' : 'badge-primary'}`}>
+                      <span className="badge oauth-badge badge-info">
                         {connection.provider}
                       </span>
                       <span className={`badge oauth-badge ${connection.status === 'abnormal' ? 'badge-warning' : 'badge-success'}`}>
@@ -1980,7 +1923,7 @@ export default function OAuthManagement() {
   );
 
   return (
-    <div className="page-container animate-fade-in">
+    <div className="animate-fade-in">
       <div className="page-header">
         <div>
           <h2 className="page-title">OAuth 管理</h2>
@@ -2004,7 +1947,7 @@ export default function OAuthManagement() {
         <div className={`card oauth-page-message oauth-page-message-${sessionFeedback.tone}`.trim()}>
           <div className="oauth-page-message-head">
             <div className="oauth-page-message-text">{sessionFeedback.message}</div>
-            <span className={`badge ${sessionFeedback.tone === 'success' ? 'badge-success' : sessionFeedback.tone === 'error' ? 'badge-danger' : 'badge-info'}`}>
+            <span className={`badge ${sessionFeedback.tone === 'success' ? 'badge-success' : sessionFeedback.tone === 'error' ? 'badge-error' : 'badge-info'}`}>
               {sessionFeedback.tone === 'success' ? '成功' : sessionFeedback.tone === 'error' ? '失败' : '提示'}
             </span>
           </div>
@@ -2126,11 +2069,15 @@ export default function OAuthManagement() {
             </div>
           </div>
         ) : (
-          isMobile ? mobileList : desktopTable
+          isMobile ? mobileList : (
+            <div className="oauth-table-scroll" role="region" aria-label="OAuth 连接表格" tabIndex={0}>
+              {desktopTable}
+            </div>
+          )
         )}
       </div>
 
-      <SideDrawer
+      <CenteredModal
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         title={drawerIntent.mode === 'create'
@@ -2138,9 +2085,59 @@ export default function OAuthManagement() {
           : drawerIntent.mode === 'proxy'
             ? `代理设置 · ${resolveConnectionPrimaryTitle(drawerIntent.account)}`
             : `重新授权 · ${resolveConnectionPrimaryTitle(drawerIntent.account)}`}
+        maxWidth={760}
+        bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+        footer={(
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setDrawerOpen(false)}>
+              取消
+            </button>
+            {drawerIntent.mode === 'proxy' ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveProxy}
+                  disabled={
+                    actionLoadingKey === `save-proxy:${drawerIntent.account.accountId}`
+                    || actionLoadingKey.startsWith('start:')
+                  }
+                >
+                  {actionLoadingKey === `save-proxy:${drawerIntent.account.accountId}` ? '保存中...' : '保存代理'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={handleStart}
+                  disabled={
+                    !selectedProvider
+                    || !selectedProvider.enabled
+                    || actionLoadingKey.startsWith('start:')
+                    || actionLoadingKey === `save-proxy:${drawerIntent.account.accountId}`
+                  }
+                >
+                  {actionLoadingKey.startsWith('start:') ? '启动中...' : '保存并重新授权'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleStart}
+                disabled={!selectedProvider || !selectedProvider.enabled || actionLoadingKey.startsWith('start:')}
+              >
+                {actionLoadingKey.startsWith('start:')
+                  ? '启动中...'
+                  : drawerIntent.mode === 'rebind'
+                    ? `重新授权 ${selectedProvider?.label || ''}`.trim()
+                    : `连接 ${selectedProvider?.label || ''}`.trim()}
+              </button>
+            )}
+          </>
+        )}
       >
         <div className="oauth-drawer-layout">
-          <div className="card oauth-drawer-panel">
+          <div>
             <div className="oauth-drawer-section">
               {drawerIntent.mode === 'create' ? (
                 <div className="oauth-form-field">
@@ -2245,53 +2242,11 @@ export default function OAuthManagement() {
                   return '跟随站点（未设置账号级代理）';
                 })()}
               </div>
-
-              {drawerIntent.mode === 'proxy' ? (
-                <div className="oauth-inline-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={handleSaveProxy}
-                    disabled={
-                      actionLoadingKey === `save-proxy:${drawerIntent.account.accountId}`
-                      || actionLoadingKey.startsWith('start:')
-                    }
-                  >
-                    {actionLoadingKey === `save-proxy:${drawerIntent.account.accountId}` ? '保存中...' : '保存代理'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    onClick={handleStart}
-                    disabled={
-                      !selectedProvider
-                      || !selectedProvider.enabled
-                      || actionLoadingKey.startsWith('start:')
-                      || actionLoadingKey === `save-proxy:${drawerIntent.account.accountId}`
-                    }
-                  >
-                    {actionLoadingKey.startsWith('start:') ? '启动中...' : '保存并重新授权'}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleStart}
-                  disabled={!selectedProvider || !selectedProvider.enabled || actionLoadingKey.startsWith('start:')}
-                >
-                  {actionLoadingKey.startsWith('start:')
-                    ? '启动中...'
-                    : drawerIntent.mode === 'rebind'
-                      ? `重新授权 ${selectedProvider?.label || ''}`.trim()
-                      : `连接 ${selectedProvider?.label || ''}`.trim()}
-                </button>
-              )}
             </div>
           </div>
 
           {activeSession ? (
-            <div className="card oauth-drawer-panel">
+            <div>
               <div className="oauth-panel-title">授权指引</div>
               <div className="oauth-guide-grid">
                 <div className="oauth-guide-highlight">
@@ -2365,7 +2320,7 @@ export default function OAuthManagement() {
             </div>
           ) : null}
         </div>
-      </SideDrawer>
+      </CenteredModal>
 
       <OAuthModelsModal
         open={modelsModal.open}
@@ -2505,7 +2460,7 @@ export default function OAuthManagement() {
                 <div key={item.sourceName} className="oauth-import-preview-item">
                   <div className="oauth-import-preview-item-head">
                     <div className="oauth-import-preview-item-name">{item.sourceName}</div>
-                    <span className={`badge oauth-import-preview-badge ${item.valid ? 'badge-success' : 'badge-danger'}`}>
+                    <span className={`badge oauth-import-preview-badge ${item.valid ? 'badge-success' : 'badge-error'}`}>
                       {item.valid ? '结构有效' : '结构无效'}
                     </span>
                   </div>

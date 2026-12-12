@@ -168,15 +168,9 @@ function parseOauthProxyIdInput(value: unknown): { present: boolean; valid: bool
 }
 
 function resolveRequestOrigin(request: FastifyRequest): string | undefined {
-  const forwardedProto = typeof request.headers['x-forwarded-proto'] === 'string'
-    ? request.headers['x-forwarded-proto'].split(',')[0]?.trim()
-    : '';
-  const protocol = forwardedProto || request.protocol || 'http';
-  const forwardedHost = typeof request.headers['x-forwarded-host'] === 'string'
-    ? request.headers['x-forwarded-host'].split(',')[0]?.trim()
-    : '';
-  const host = forwardedHost
-    || (typeof request.headers.host === 'string' ? request.headers.host.trim() : '');
+  // 不直接读取 X-Forwarded-*；Fastify 按 TRUSTED_PROXIES 决定是否采用转发头。
+  const protocol = request.protocol || 'http';
+  const host = typeof request.host === 'string' ? request.host.trim() : '';
   if (!host) return undefined;
   return `${protocol}://${host}`;
 }

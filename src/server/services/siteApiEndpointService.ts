@@ -1,7 +1,11 @@
 import { asc, eq } from 'drizzle-orm';
+import { Headers, Response } from 'undici';
 import { db, schema } from '../db/index.js';
 import { parseUpstreamUrlMode } from '../proxy-core/orchestration/upstreamRequest.js';
 import { RETRYABLE_TIMEOUT_PATTERNS } from './proxyRetryPolicy.js';
+import { proxyChannelCoordinator, type ProxySiteLease } from './proxyChannelCoordinator.js';
+import { copyObservedResponseMeta } from '../proxy-core/firstByteTimeout.js';
+import { stripTrailingSlashes } from './urlNormalization.js';
 
 const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
 const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 403, 404, 422]);
@@ -51,11 +55,13 @@ export class SiteApiEndpointRequestError extends Error {
   readonly status: number | null;
   readonly rawErrText: string | null;
   readonly firstByteLatencyMs: number | null;
+  readonly siteConcurrencyTimeout: boolean;
 
   constructor(message: string, options?: {
     status?: number | null;
     rawErrText?: string | null;
     firstByteLatencyMs?: number | null;
+    siteConcurrencyTimeout?: boolean;
     cause?: unknown;
   }) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
@@ -67,6 +73,7 @@ export class SiteApiEndpointRequestError extends Error {
     this.firstByteLatencyMs = typeof options?.firstByteLatencyMs === 'number' && Number.isFinite(options.firstByteLatencyMs)
       ? options.firstByteLatencyMs
       : null;
+    this.siteConcurrencyTimeout = options?.siteConcurrencyTimeout === true;
   }
 }
 
@@ -80,6 +87,113 @@ export class SiteApiEndpointSkipError extends Error {
 export function isSiteApiEndpointSkipError(error: unknown): error is SiteApiEndpointSkipError {
   return error instanceof SiteApiEndpointSkipError
     || (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'SiteApiEndpointSkipError');
+}
+
+function buildSiteConcurrencyBusyMessage(waitMs: number): string {
+  return waitMs > 0
+    ? `Site busy: waited ${waitMs}ms for an available concurrency slot`
+    : 'Site busy: no concurrency slot available';
+}
+
+function isResponseLike(value: unknown): value is Response {
+  return !!value
+    && typeof value === 'object'
+    && typeof (value as { body?: unknown }).body !== 'undefined'
+    && typeof (value as { status?: unknown }).status === 'number';
+}
+
+function wrapResponseWithSiteLease(response: Response, lease: ProxySiteLease): Response {
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    lease.release();
+  };
+
+  if (!response.body || response.bodyUsed) {
+    release();
+    return response;
+  }
+
+  // 请求已完成，后续只根据真实的流读取进度续租，避免客户端停止读取后永久占用站点槽位。
+  lease.pauseKeepalive();
+  const reader = response.body.getReader();
+  const wrappedBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const result = await reader.read();
+        if (result.done) {
+          release();
+          controller.close();
+          return;
+        }
+        lease.touch();
+        controller.enqueue(result.value);
+      } catch (error) {
+        try {
+          await reader.cancel(error);
+        } catch {
+          // 读取失败时尽力取消底层 reader，随后仍必须释放站点租约。
+        } finally {
+          release();
+          controller.error(error);
+        }
+      }
+    },
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason);
+      } finally {
+        release();
+      }
+    },
+  });
+  let wrappedBodyResponse: Response | null = null;
+  const getWrappedBodyResponse = () => {
+    if (!wrappedBodyResponse) {
+      wrappedBodyResponse = new Response(wrappedBody, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: new Headers(response.headers),
+      });
+    }
+    return wrappedBodyResponse;
+  };
+
+  const wrappedResponse = new Proxy(response, {
+    get(target, property, receiver) {
+      if (property === 'body') return wrappedBody;
+      if (property === 'text' || property === 'json' || property === 'arrayBuffer' || property === 'blob' || property === 'formData') {
+        return (...args: unknown[]) => Promise.resolve(
+          (getWrappedBodyResponse()[property as 'text'] as (...params: unknown[]) => Promise<unknown>)(...args),
+        ).finally(release);
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  copyObservedResponseMeta(response, wrappedResponse);
+  return wrappedResponse;
+}
+
+function attachSiteLeaseToResult<T>(result: T, lease: ProxySiteLease): { result: T; held: boolean } {
+  if (!lease.isActive()) {
+    return { result, held: false };
+  }
+  if (isResponseLike(result)) {
+    return { result: wrapResponseWithSiteLease(result, lease) as T, held: !!result.body && !result.bodyUsed };
+  }
+  if (result && typeof result === 'object') {
+    const record = result as Record<string, unknown>;
+    for (const key of ['upstream', 'response']) {
+      const candidate = record[key];
+      if (!isResponseLike(candidate)) continue;
+      const wrapped = wrapResponseWithSiteLease(candidate, lease);
+      return { result: { ...record, [key]: wrapped } as T, held: !!candidate.body && !candidate.bodyUsed };
+    }
+  }
+  lease.release();
+  return { result, held: false };
 }
 
 export function normalizeSiteApiEndpointBaseUrl(raw: string): string {
@@ -272,6 +386,18 @@ export async function runWithSiteApiEndpointPool<T>(
   site: SiteRow,
   operation: (target: SiteApiEndpointTarget) => Promise<T>,
 ): Promise<T> {
+  const leaseResult = await proxyChannelCoordinator.acquireSiteLease({
+    siteId: site.id,
+    maxConcurrency: site.maxConcurrency,
+  });
+  if (leaseResult.status === 'timeout') {
+    throw new SiteApiEndpointRequestError(buildSiteConcurrencyBusyMessage(leaseResult.waitMs), {
+      status: 503,
+      siteConcurrencyTimeout: true,
+    });
+  }
+  const siteLease = leaseResult.lease;
+  let leaseHeldByResult = false;
   const attemptedEndpointIds = new Set<number>();
   let lastRealError: unknown;
   let skippedEndpoint = false;
@@ -279,7 +405,7 @@ export async function runWithSiteApiEndpointPool<T>(
 
   const runSiteFallback = async () => {
     siteFallbackAttempted = true;
-    return operation({
+    const result = await operation({
       kind: 'site-fallback',
       siteId: site.id,
       endpointId: null,
@@ -287,60 +413,69 @@ export async function runWithSiteApiEndpointPool<T>(
       configuredEndpointCount: attemptedEndpointIds.size,
       endpoint: null,
     });
+    const attached = attachSiteLeaseToResult(result, siteLease);
+    leaseHeldByResult = attached.held;
+    return attached.result;
   };
 
-  while (true) {
-    const target = await selectSiteApiEndpointTarget(site, undefined, attemptedEndpointIds);
-    if (!target) {
-      if (skippedEndpoint && !lastRealError && !siteFallbackAttempted) {
-        return runSiteFallback();
-      }
-      if (lastRealError) throw lastRealError;
-      throw new Error('当前站点的 API 请求地址均不可用');
-    }
-    if (target.endpointId && attemptedEndpointIds.has(target.endpointId)) {
-      if (skippedEndpoint && !lastRealError && !siteFallbackAttempted) {
-        return runSiteFallback();
-      }
-      if (lastRealError) throw lastRealError;
-      throw new Error('当前站点的 API 请求地址均不可用');
-    }
-
-    try {
-      const result = await operation(target);
-      if (target.endpointId) {
-        try {
-          await recordSiteApiEndpointSuccess(target.endpointId);
-        } catch (error) {
-          console.warn('[siteApiEndpointService] failed to record endpoint success', error);
+  try {
+    while (true) {
+      const target = await selectSiteApiEndpointTarget(site, undefined, attemptedEndpointIds);
+      if (!target) {
+        if (skippedEndpoint && !lastRealError && !siteFallbackAttempted) {
+          return runSiteFallback();
         }
+        if (lastRealError) throw lastRealError;
+        throw new Error('当前站点的 API 请求地址均不可用');
       }
-      return result;
-    } catch (error) {
-      if (isSiteApiEndpointSkipError(error)) {
+      if (target.endpointId && attemptedEndpointIds.has(target.endpointId)) {
+        if (skippedEndpoint && !lastRealError && !siteFallbackAttempted) {
+          return runSiteFallback();
+        }
+        if (lastRealError) throw lastRealError;
+        throw new Error('当前站点的 API 请求地址均不可用');
+      }
+
+      try {
+        const result = await operation(target);
+        if (target.endpointId) {
+          try {
+            await recordSiteApiEndpointSuccess(target.endpointId);
+          } catch (error) {
+            console.warn('[siteApiEndpointService] failed to record endpoint success', error);
+          }
+        }
+        const attached = attachSiteLeaseToResult(result, siteLease);
+        leaseHeldByResult = attached.held;
+        return attached.result;
+      } catch (error) {
+        if (isSiteApiEndpointSkipError(error)) {
+          if (!target.endpointId) {
+            throw error;
+          }
+          skippedEndpoint = true;
+          attemptedEndpointIds.add(target.endpointId);
+          continue;
+        }
+
+        lastRealError = error;
         if (!target.endpointId) {
           throw error;
         }
-        skippedEndpoint = true;
+
+        const recordedFailure = await recordSiteApiEndpointFailure(target.endpointId, {
+          status: error instanceof SiteApiEndpointRequestError ? error.status : undefined,
+          message: error instanceof Error ? error.message : String(error ?? ''),
+          error,
+        });
+        if (!recordedFailure.rotateToNextEndpoint) {
+          throw error;
+        }
+
         attemptedEndpointIds.add(target.endpointId);
-        continue;
       }
-
-      lastRealError = error;
-      if (!target.endpointId) {
-        throw error;
-      }
-
-      const recordedFailure = await recordSiteApiEndpointFailure(target.endpointId, {
-        status: error instanceof SiteApiEndpointRequestError ? error.status : undefined,
-        message: error instanceof Error ? error.message : String(error ?? ''),
-        error,
-      });
-      if (!recordedFailure.rotateToNextEndpoint) {
-        throw error;
-      }
-
-      attemptedEndpointIds.add(target.endpointId);
     }
+  } finally {
+    if (!leaseHeldByResult) siteLease.release();
   }
 }

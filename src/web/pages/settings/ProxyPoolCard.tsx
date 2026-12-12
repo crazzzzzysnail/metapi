@@ -336,8 +336,8 @@ export default function ProxyPoolCard() {
   };
 
   return (
-    <div className="card animate-slide-up stagger-3" style={{ padding: 20 }}>
-      <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>系统代理池</div>
+    <div className="card animate-slide-up stagger-3 surface-card">
+      <div className="card-title">系统代理池</div>
       <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
         保存多个网络代理并选一个作为默认系统代理；站点/连接可按层级引用池内代理。
         优先级：账号代理 &gt; 站点代理 &gt; 系统代理；同一层内：自定义地址 &gt; 代理池 &gt; 系统代理。

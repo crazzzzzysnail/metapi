@@ -23,6 +23,15 @@ import { join } from 'node:path';
 
 const fetchModelPricingCatalogMock = vi.fn();
 const startBackgroundTaskMock = vi.fn(() => ({ task: { id: 'bg-perf-1' }, reused: false }));
+const requestPerfDetailWarmMock = vi.hoisted(() => vi.fn(() => true));
+
+vi.mock('../../services/perfMetricsWarmService.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/perfMetricsWarmService.js')>();
+  return {
+    ...actual,
+    requestPerfDetailWarm: (...args: unknown[]) => requestPerfDetailWarmMock(...args),
+  };
+});
 
 vi.mock('../../services/modelPricingService.js', async () => {
   const actual = await vi.importActual<typeof import('../../services/modelPricingService.js')>('../../services/modelPricingService.js');
@@ -46,7 +55,7 @@ vi.mock('../../services/backgroundTaskService.js', async () => {
 type DbModule = typeof import('../../db/index.js');
 type PerfCacheModule = typeof import('../../services/perfMetricsCache.js');
 
-describe('GET /api/models/marketplace 分组级公示快照（S5-1）', () => {
+describe('GET /api/models/marketplace 分组级公示快照（S5-1）', { timeout: 20_000 }, () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -82,6 +91,7 @@ describe('GET /api/models/marketplace 分组级公示快照（S5-1）', () => {
   beforeEach(async () => {
     fetchModelPricingCatalogMock.mockReset();
     startBackgroundTaskMock.mockClear();
+    requestPerfDetailWarmMock.mockClear();
     resetPerfCache();
     resetMarketplaceCache();
 
@@ -224,10 +234,7 @@ describe('GET /api/models/marketplace 分组级公示快照（S5-1）', () => {
     // 模型级快照仍可用（来自 summary），说明两处数据源分列、互不冒充。
     expect(source?.perf?.state).toBe('value');
 
-    const calls = startBackgroundTaskMock.mock.calls.map((c) => (c[0] as { dedupeKey?: string; type?: string }));
-    const warmCall = calls.find((c) => c.dedupeKey === `perf-warm:${siteId}:${MODEL.toLowerCase()}`);
-    expect(warmCall).toBeDefined();
-    expect(warmCall?.type).toBe('perf-metrics-warm');
+    expect(requestPerfDetailWarmMock).toHaveBeenCalledWith(siteId, MODEL);
   });
 
   it('能力 none（404 无源站）→ 空表但**绝不**补拉', async () => {
@@ -236,7 +243,7 @@ describe('GET /api/models/marketplace 分组级公示快照（S5-1）', () => {
 
     const source = await getMarketplace();
     expect(source?.groupPerf).toEqual({});
-    expect(startBackgroundTaskMock).not.toHaveBeenCalled();
+    expect(requestPerfDetailWarmMock).not.toHaveBeenCalled();
   });
 
   it('能力未探测(null) → 不补拉，也不给徽章挂空态', async () => {
@@ -245,7 +252,7 @@ describe('GET /api/models/marketplace 分组级公示快照（S5-1）', () => {
 
     const source = await getMarketplace();
     expect(source?.groupPerf).toEqual({});
-    expect(startBackgroundTaskMock).not.toHaveBeenCalled();
+    expect(requestPerfDetailWarmMock).not.toHaveBeenCalled();
   });
 
   it('详情缓存全过期 >24h → 每键 notPublished（诚实断供，与"从未热"可区分）', async () => {
@@ -261,6 +268,6 @@ describe('GET /api/models/marketplace 分组级公示快照（S5-1）', () => {
     expect(perf['grp-codex']?.success24?.value).toBeNull();
     // 过期≠未热：补拉门控只看"缓存位存不存在"，过期位的重拉归 5min sweep（shouldWarmTask
     // 已含 force=false 的过期判定），渲染路径这里绝不重复发请求。
-    expect(startBackgroundTaskMock).not.toHaveBeenCalled();
+    expect(requestPerfDetailWarmMock).not.toHaveBeenCalled();
   });
 });

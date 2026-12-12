@@ -1151,10 +1151,23 @@ async function fetchChannelsForRouteRows(
     });
   }
 
+  // API 返回顺序与优先级一致，避免数据库默认行顺序掩盖拖拽后的 P 值。
+  for (const channels of channelsByActualRouteId.values()) {
+    channels.sort((left, right) => {
+      const priorityDiff = (left.priority ?? 0) - (right.priority ?? 0);
+      return priorityDiff !== 0 ? priorityDiff : (left.id ?? 0) - (right.id ?? 0);
+    });
+  }
+
   const channelsByRoute = new Map<number, any[]>();
   for (const route of routes) {
     if (isExplicitGroupRoute(route)) {
-      channelsByRoute.set(route.id, route.sourceRouteIds.flatMap((sourceRouteId) => channelsByActualRouteId.get(sourceRouteId) || []));
+      const channels = route.sourceRouteIds.flatMap((sourceRouteId) => channelsByActualRouteId.get(sourceRouteId) || []);
+      channels.sort((left, right) => {
+        const priorityDiff = (left.priority ?? 0) - (right.priority ?? 0);
+        return priorityDiff !== 0 ? priorityDiff : (left.id ?? 0) - (right.id ?? 0);
+      });
+      channelsByRoute.set(route.id, channels);
       continue;
     }
     channelsByRoute.set(route.id, channelsByActualRouteId.get(route.id) || []);
@@ -1301,7 +1314,6 @@ export async function tokensRoutes(app: FastifyInstance) {
     let created = 0;
     let skipped = 0;
     const errors: string[] = [];
-
     for (const item of body.channels) {
       const sourceModel = typeof item.sourceModel === 'string'
         ? item.sourceModel.trim()
@@ -1663,6 +1675,7 @@ export async function tokensRoutes(app: FastifyInstance) {
         removedRoutes: modelPatternChanged ? [{
           modelPattern: existingRoute.modelPattern,
           routeMode: existingRoute.routeMode,
+          enabled: existingRoute.enabled,
         }] : [],
       });
     }
@@ -1688,6 +1701,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       removedRoutes: existingRoute ? [{
         modelPattern: existingRoute.modelPattern,
         routeMode: existingRoute.routeMode,
+        enabled: existingRoute.enabled,
       }] : [],
     });
     invalidateTokenRouterCache();
@@ -1906,7 +1920,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       ? await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, channel.routeId)).get()
       : null;
     await db.delete(schema.routeChannels).where(eq(schema.routeChannels.id, channelId)).run();
-    let removedRoute: { modelPattern: string; routeMode?: string | null } | null = null;
+    let removedRoute: { modelPattern: string; routeMode?: string | null; enabled?: boolean } | null = null;
     if (channel) {
       if (route && isAutoManagedExactRoute(route)) {
         const remainingChannel = await db.select({ id: schema.routeChannels.id })
@@ -1920,6 +1934,7 @@ export async function tokensRoutes(app: FastifyInstance) {
           removedRoute = {
             modelPattern: route.modelPattern,
             routeMode: route.routeMode,
+            enabled: route.enabled,
           };
         }
       }
@@ -1946,12 +1961,12 @@ export async function tokensRoutes(app: FastifyInstance) {
 
     const body = parsedBody.data;
     if (body.refreshModels === false) {
-      const rebuild = await routeRefreshWorkflow.rebuildRoutesOnly();
+      const rebuild = await routeRefreshWorkflow.rebuildRoutesOnly({ rebuildPatternRoutes: true });
       return { success: true, rebuild };
     }
 
     if (body.wait) {
-      const result = await routeRefreshWorkflow.refreshModelsAndRebuildRoutes();
+      const result = await routeRefreshWorkflow.refreshModelsAndRebuildRoutes({ rebuildPatternRoutes: true });
       return { success: true, ...result };
     }
 

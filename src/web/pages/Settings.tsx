@@ -1,3 +1,4 @@
+import { formInputStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { useToast } from '../components/Toast.js';
@@ -21,6 +22,7 @@ import {
 } from './settings/payloadRulesVisual.js';
 import { PAYLOAD_RULE_PROTOCOL_OPTIONS } from './settings/payloadRuleProtocolOptions.js';
 import UpdateCenterSection from './settings/UpdateCenterSection.js';
+import { getSettingsSurfaceStyles } from './settings/settingsSurfaceStyles.js';
 import {
   applyRoutingProfilePreset,
   resolveRoutingProfilePreset,
@@ -496,104 +498,23 @@ export default function Settings() {
     return () => globalThis.clearInterval(timer);
   }, [factoryResetOpen]);
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%',
-    padding: '10px 14px',
-    border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-sm)',
-    fontSize: 13,
-    outline: 'none',
-    background: 'var(--color-bg)',
-    color: 'var(--color-text-primary)',
-  };
-  const settingsModernCardStyle: React.CSSProperties = {
-    padding: isMobile ? 20 : 24,
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 16,
-  };
-  const settingsModernDangerCardStyle: React.CSSProperties = {
-    ...settingsModernCardStyle,
-    borderColor: 'color-mix(in srgb, var(--color-danger) 22%, var(--color-border))',
-    background: 'linear-gradient(180deg, color-mix(in srgb, var(--color-danger-soft) 18%, var(--color-bg-card)) 0%, var(--color-bg-card) 100%)',
-  };
-  const settingsModernHeaderStyle: React.CSSProperties = {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 12,
-    flexWrap: 'wrap',
-  };
-  const settingsModernTitleBlockStyle: React.CSSProperties = {
-    display: 'grid',
-    gap: 6,
-    minWidth: 0,
-  };
-  const settingsModernTitleStyle: React.CSSProperties = {
-    fontSize: 15,
-    fontWeight: 600,
-    lineHeight: 1.35,
-    color: 'var(--color-text-primary)',
-  };
-  const settingsModernDescriptionStyle: React.CSSProperties = {
-    fontSize: 12,
-    lineHeight: 1.75,
-    color: 'var(--color-text-muted)',
-  };
-  const settingsModernPillRowStyle: React.CSSProperties = {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: 8,
-  };
-  const settingsModernCalloutStyle: React.CSSProperties = {
-    display: 'grid',
-    gap: 6,
-    padding: '14px 16px',
-    borderRadius: 'var(--radius-md)',
-    border: '1px solid var(--color-border-light)',
-    background: 'color-mix(in srgb, var(--color-bg) 82%, var(--color-bg-card))',
-  };
-  const settingsModernToggleStyle: React.CSSProperties = {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: isMobile ? 12 : 16,
-    padding: '14px 16px',
-    borderRadius: 'var(--radius-md)',
-    border: '1px solid var(--color-border-light)',
-    background: 'color-mix(in srgb, var(--color-bg) 78%, var(--color-bg-card))',
-    cursor: 'pointer',
-  };
-  const settingsModernToggleCopyStyle: React.CSSProperties = {
-    display: 'grid',
-    gap: 6,
-    minWidth: 0,
-  };
-  const settingsModernFieldCardStyle: React.CSSProperties = {
-    display: 'grid',
-    gap: 10,
-    padding: '14px 16px',
-    borderRadius: 'var(--radius-md)',
-    border: '1px solid var(--color-border-light)',
-    background: 'color-mix(in srgb, var(--color-bg) 82%, var(--color-bg-card))',
-  };
-  const settingsModernFieldLabelStyle: React.CSSProperties = {
-    fontSize: 12,
-    fontWeight: 600,
-    color: 'var(--color-text-secondary)',
-  };
-  const settingsModernFieldHintStyle: React.CSSProperties = {
-    fontSize: 12,
-    lineHeight: 1.7,
-    color: 'var(--color-text-muted)',
-    marginTop: -2,
-  };
-  const settingsModernActionsStyle: React.CSSProperties = {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 10,
-  };
+  const inputStyle = formInputStyle;
+  const {
+    settingsModernCardStyle,
+    settingsModernDangerCardStyle,
+    settingsModernHeaderStyle,
+    settingsModernTitleBlockStyle,
+    settingsModernTitleStyle,
+    settingsModernDescriptionStyle,
+    settingsModernPillRowStyle,
+    settingsModernCalloutStyle,
+    settingsModernToggleStyle,
+    settingsModernToggleCopyStyle,
+    settingsModernFieldCardStyle,
+    settingsModernFieldLabelStyle,
+    settingsModernFieldHintStyle,
+    settingsModernActionsStyle,
+  } = getSettingsSurfaceStyles(isMobile);
 
   const getSettingsPillStyle = (tone: SettingsPillTone): React.CSSProperties => {
     const toneStyles: Record<SettingsPillTone, React.CSSProperties> = {
@@ -1326,8 +1247,8 @@ export default function Settings() {
       </div>
 
       <div style={{ maxWidth: 720, display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <div className="card animate-slide-up stagger-1" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 12 }}>管理员登录令牌</div>
+        <div className="card animate-slide-up stagger-1 surface-card">
+          <div className="card-title">管理员登录令牌</div>
           <code style={{ display: 'block', padding: '10px 14px', background: 'var(--color-bg)', borderRadius: 'var(--radius-sm)', fontSize: 13, fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border-light)', marginBottom: 12 }}>
             {maskedToken || '****'}
           </code>
@@ -1341,11 +1262,11 @@ export default function Settings() {
           />
         </div>
 
-        <div className="card animate-slide-up stagger-2" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 12 }}>定时任务</div>
+        <div className="card animate-slide-up stagger-2 surface-card">
+          <div className="card-title">定时任务</div>
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '180px 180px auto', gap: 12, alignItems: 'end', marginBottom: 12 }}>
             <div>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>签到方式</div>
+              <div className="field-label">签到方式</div>
               <ModernSelect
                 value={runtime.checkinScheduleMode}
                 onChange={(value) => setRuntime((prev) => ({
@@ -1356,7 +1277,7 @@ export default function Settings() {
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>签到间隔</div>
+              <div className="field-label">签到间隔</div>
               <ModernSelect
                 value={String(runtime.checkinIntervalHours)}
                 onChange={(value) => setRuntime((prev) => ({
@@ -1378,7 +1299,7 @@ export default function Settings() {
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12 }}>
             <div>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>签到 Cron</div>
+              <div className="field-label">签到 Cron</div>
               <input
                 value={runtime.checkinCron}
                 onChange={(e) => setRuntime((prev) => ({ ...prev, checkinCron: e.target.value }))}
@@ -1387,7 +1308,7 @@ export default function Settings() {
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>余额刷新 Cron</div>
+              <div className="field-label">余额刷新 Cron</div>
               <input
                 value={runtime.balanceRefreshCron}
                 onChange={(e) => setRuntime((prev) => ({ ...prev, balanceRefreshCron: e.target.value }))}
@@ -1416,7 +1337,7 @@ export default function Settings() {
             </label>
             <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr 180px', gap: 12 }}>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>最小延迟</div>
+                <div className="field-label">最小延迟</div>
                 <input
                   type="number"
                   min={0}
@@ -1436,7 +1357,7 @@ export default function Settings() {
                 />
               </div>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>最大延迟</div>
+                <div className="field-label">最大延迟</div>
                 <input
                   type="number"
                   min={0}
@@ -1456,7 +1377,7 @@ export default function Settings() {
                 />
               </div>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>延迟单位</div>
+                <div className="field-label">延迟单位</div>
                 <ModernSelect
                   value={runtime.checkinDelayUnit}
                   onChange={(value) => setRuntime((prev) => ({
@@ -1497,7 +1418,7 @@ export default function Settings() {
             <div style={{ fontWeight: 600, fontSize: 13 }}>自动清理日志</div>
             <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 160px', gap: 12 }}>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>清理 Cron</div>
+                <div className="field-label">清理 Cron</div>
                 <input
                   value={runtime.logCleanupCron}
                   onChange={(e) => setRuntime((prev) => ({ ...prev, logCleanupCron: e.target.value }))}
@@ -1505,7 +1426,7 @@ export default function Settings() {
                 />
               </div>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>保留天数</div>
+                <div className="field-label">保留天数</div>
                 <input
                   type="number"
                   min={1}
@@ -1558,8 +1479,8 @@ export default function Settings() {
 
         <ProxyPoolCard />
 
-        <div className="card animate-slide-up stagger-4" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>代理失败判定</div>
+        <div className="card animate-slide-up stagger-4 surface-card">
+          <div className="card-title">代理失败判定</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
             命中任一关键词或空内容时判定失败，可触发重试。
           </div>
@@ -1674,7 +1595,7 @@ export default function Settings() {
                   </div>
                   <ResponsiveFormGrid columns={2}>
                     <div>
-                      <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>动作</div>
+                      <div className="field-label">动作</div>
                       <ModernSelect
                         size="sm"
                         data-testid={`payload-rule-action-${index + 1}`}
@@ -1685,7 +1606,7 @@ export default function Settings() {
                       />
                     </div>
                     <div>
-                      <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>协议</div>
+                      <div className="field-label">协议</div>
                       <ModernSelect
                         size="sm"
                         data-testid={`payload-rule-protocol-${index + 1}`}
@@ -1696,7 +1617,7 @@ export default function Settings() {
                       />
                     </div>
                     <div>
-                      <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>模型匹配</div>
+                      <div className="field-label">模型匹配</div>
                       <input
                         type="text"
                         aria-label={`Payload 规则可视化模型 ${index + 1}`}
@@ -1707,7 +1628,7 @@ export default function Settings() {
                       />
                     </div>
                     <div>
-                      <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>字段路径</div>
+                      <div className="field-label">字段路径</div>
                       <input
                         type="text"
                         aria-label={`Payload 规则可视化路径 ${index + 1}`}
@@ -1726,7 +1647,7 @@ export default function Settings() {
                     <div style={{ display: 'grid', gap: 8 }}>
                       {(rule.action === 'default' || rule.action === 'override') && (
                         <div style={{ width: isMobile ? '100%' : 180 }}>
-                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>值类型</div>
+                          <div className="field-label">值类型</div>
                           <ModernSelect
                             size="sm"
                             data-testid={`payload-rule-value-mode-${index + 1}`}
@@ -1743,7 +1664,7 @@ export default function Settings() {
                         </div>
                       )}
                       <div>
-                        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>
+                        <div className="field-label">
                           {rule.action === 'default-raw' || rule.action === 'override-raw'
                             ? '原始 JSON 值'
                             : (rule.valueMode === 'json' ? 'JSON 值' : '文本值')}
@@ -2008,8 +1929,8 @@ export default function Settings() {
           </div>
         </div>
 
-        <div className="card animate-slide-up stagger-4" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>下游访问令牌（PROXY_TOKEN）</div>
+        <div className="card animate-slide-up stagger-4 surface-card">
+          <div className="card-title">下游访问令牌（PROXY_TOKEN）</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
             用于下游站点或客户端访问本服务代理接口。前缀 sk- 固定不可修改，只需填写后缀。
           </div>
@@ -2060,7 +1981,7 @@ export default function Settings() {
                   flex: 1,
                   minWidth: 0,
                   border: 'none',
-                  outline: 'none',
+
                   background: 'transparent',
                   color: 'var(--color-text-primary)',
                   fontFamily: 'var(--font-mono)',
@@ -2101,13 +2022,13 @@ export default function Settings() {
           </button>
         </div>
 
-        <div className="card animate-slide-up stagger-5" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>路由策略</div>
+        <div className="card animate-slide-up stagger-5 surface-card">
+          <div className="card-title">路由策略</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
             先选择预设策略，只有需要精调时再展开高级参数。
           </div>
           <div style={{ marginBottom: 12, maxWidth: 280 }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>
+            <div className="field-label">
                 无实测/配置/目录价时默认单价
             </div>
             <input
@@ -2126,7 +2047,7 @@ export default function Settings() {
             />
           </div>
           <div style={{ marginBottom: 12, maxWidth: 420 }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>
+            <div className="field-label">
               普通失败冷却上限
             </div>
             <div style={{ display: 'flex', gap: 10, alignItems: 'stretch', flexWrap: 'wrap' }}>
@@ -2230,7 +2151,7 @@ export default function Settings() {
           </label>
 
           <div style={{ marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>
+            <div className="field-label">
               首字超时（无首包 / 首 token）
             </div>
             <input
@@ -2266,7 +2187,7 @@ export default function Settings() {
                 ['usageWeight', '使用频次权重'],
               ] as Array<[keyof RoutingWeights, string]>).map(([key, label]) => (
                 <div key={key}>
-                  <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>{label}</div>
+                  <div className="field-label">{label}</div>
                   <input
                     type="number"
                     min={0}
@@ -2298,8 +2219,8 @@ export default function Settings() {
         </div>
 
         {/* Global Brand Filter */}
-        <div className="card animate-slide-up stagger-6" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>全局品牌屏蔽</div>
+        <div className="card animate-slide-up stagger-6 surface-card">
+          <div className="card-title">全局品牌屏蔽</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
             屏蔽选定品牌后，路由重建时将自动跳过匹配该品牌的所有模型。点击品牌切换屏蔽状态，保存后自动触发路由重建。
           </div>
@@ -2347,8 +2268,8 @@ export default function Settings() {
         </div>
 
         {/* Global Allowed Models Whitelist */}
-        <div className="card animate-slide-up stagger-7" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>全局模型白名单</div>
+        <div className="card animate-slide-up stagger-7 surface-card">
+          <div className="card-title">全局模型白名单</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
             配置白名单后，路由重建和候选生成将只针对白名单中的模型。留空表示允许所有模型（向后兼容）。保存后自动触发路由重建。
           </div>
@@ -2388,7 +2309,7 @@ export default function Settings() {
             </div>
             {availableModels && availableModels.length > 0 && (
               <div style={{ marginBottom: 12 }}>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>
+                <div className="field-label">
                   或从当前可用模型中选择：
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 120, overflowY: 'auto', border: '1px solid var(--color-border)', padding: 8, borderRadius: 4 }}>
@@ -2420,7 +2341,7 @@ export default function Settings() {
             )}
             {allowedModels.length > 0 && (
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>
+                <div className="field-label">
                   已选择 {allowedModels.length} 个模型：
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -2457,8 +2378,8 @@ export default function Settings() {
           </button>
         </div>
 
-        <div className="card animate-slide-up stagger-8" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>数据库迁移（SQLite / MySQL / PostgreSQL）</div>
+        <div className="card animate-slide-up stagger-8 surface-card database-settings-card">
+          <div className="card-title">数据库迁移（SQLite / MySQL / PostgreSQL）</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
             可先测试连接，再迁移数据；迁移完成后可保存为运行数据库配置（重启容器后生效）。
           </div>
@@ -2630,8 +2551,8 @@ export default function Settings() {
 
         <UpdateCenterSection />
 
-        <div className="card animate-slide-up stagger-6" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 12 }}>维护工具</div>
+        <div className="card animate-slide-up stagger-6 surface-card">
+          <div className="card-title">维护工具</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button onClick={handleClearCache} disabled={clearingCache} className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }}>
               {clearingCache ? <><span className="spinner spinner-sm" /> 清理中...</> : '清除缓存并重建路由'}
@@ -2642,8 +2563,8 @@ export default function Settings() {
           </div>
         </div>
 
-        <div className="card animate-slide-up stagger-7" style={{ padding: 20, border: '1px solid color-mix(in srgb, var(--color-danger) 30%, var(--color-border))' }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10, color: 'var(--color-danger)' }}>危险操作</div>
+        <div className="card animate-slide-up stagger-7 surface-card" style={{ border: '1px solid color-mix(in srgb, var(--color-danger) 30%, var(--color-border))' }}>
+          <div className="card-title" style={{ color: 'var(--color-danger)' }}>危险操作</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.8, marginBottom: 12 }}>
             重新初始化系统会清空当前 metapi 使用中的全部数据库内容；若当前运行在外部 MySQL/Postgres，也会先清空该外部库中的 metapi 数据，然后切回默认 SQLite。
           </div>
@@ -2655,12 +2576,12 @@ export default function Settings() {
           </button>
         </div>
 
-        <div className="card animate-slide-up stagger-7" style={{ padding: 20 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>会话与安全</div>
+        <div className="card animate-slide-up stagger-7 surface-card">
+          <div className="card-title">会话与安全</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
             登录会话默认 12 小时自动过期。可选配置管理端 IP 白名单，支持每行一个 IP 或 IPv4 CIDR 网段。
           </div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>
+          <div className="field-label">
             当前识别到的管理端 IP（由服务端判定）：
           </div>
           <code style={{ display: 'block', padding: '10px 14px', background: 'var(--color-bg)', borderRadius: 'var(--radius-sm)', fontSize: 13, fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border-light)', marginBottom: 10 }}>

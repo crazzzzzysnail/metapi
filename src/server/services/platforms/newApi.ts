@@ -1,9 +1,19 @@
-import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, UserInfo, TokenVerifyResult, CreateApiTokenOptions, normalizeGroupList, type SiteAnnouncement } from './base.js';
+import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, UserInfo, TokenVerifyResult, CreateApiTokenOptions, normalizeGroupList, type SiteAnnouncement, type LoginResult } from './base.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
-import { fetchJsonWithShieldCookieRetry, solveNewApiAcwScV2 } from './newApiShield.js';
+import {
+  fetchJsonWithShieldCookieRetry,
+  isAliyunEsaBrowserChallenge,
+  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
+  solveNewApiAcwScV2,
+} from './newApiShield.js';
 import { resolveModelDiscoveryUrl } from '../../proxy-core/orchestration/upstreamRequest.js';
 import { quotaToUsd } from '../billing/quotaScale.js';
+import {
+  buildEndpointModelContextLengthScope,
+  extractContextLengthsFromPayload,
+  setModelContextLengths,
+} from '../modelContextLengthCache.js';
 
 export class NewApiAdapter extends BasePlatformAdapter {
   readonly platformName: string = 'new-api';
@@ -52,25 +62,21 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   private authHeaders(accessToken: string, userId?: number): Record<string, string> {
-    return {
-      Authorization: `Bearer ${accessToken}`,
-      ...this.userIdHeaders(userId),
-    };
+    const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
+    this.appendUserIdCompatibilityHeaders(headers, userId);
+    return headers;
   }
 
-  private userIdHeaders(userId?: number | null): Record<string, string> {
-    const headers: Record<string, string> = {};
-    if (userId) {
-      const value = String(userId);
-      headers['New-API-User'] = value;
-      headers['Veloera-User'] = value;
-      headers['voapi-user'] = value;
-      headers['User-id'] = value;
-      headers['X-User-Id'] = value;
-      headers['Rix-Api-User'] = value;
-      headers['neo-api-user'] = value;
-    }
-    return headers;
+  private appendUserIdCompatibilityHeaders(headers: Record<string, string>, userId?: number | null): void {
+    if (!userId) return;
+    const value = String(userId);
+    headers['New-API-User'] = value;
+    headers['Veloera-User'] = value;
+    headers['voapi-user'] = value;
+    headers['User-id'] = value;
+    headers['X-User-Id'] = value;
+    headers['Rix-Api-User'] = value;
+    headers['neo-api-user'] = value;
   }
 
   private buildCookieCandidates(token: string): string[] {
@@ -78,16 +84,15 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (!trimmed) return [];
 
     const raw = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
-    const candidates: string[] = [];
-
-    if (raw.includes('=')) {
-      candidates.push(raw);
+    if (this.isCookieHeaderCredential(raw)) {
+      return [raw];
     }
 
-    candidates.push(`session=${raw}`);
-    candidates.push(`token=${raw}`);
+    return [`session=${raw}`, `token=${raw}`];
+  }
 
-    return Array.from(new Set(candidates));
+  private isCookieHeaderCredential(token: string): boolean {
+    return /(^|;\s*)(session|token|auth_token|access_token|jwt|jwt_token)=/i.test(token);
   }
 
   private decodeBase64Loose(value: string): string | null {
@@ -470,6 +475,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   private formatRequestErrorMessage(err: unknown): string | null {
+    if (err instanceof Error && isAliyunEsaBrowserChallenge(err.message)) {
+      return NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE;
+    }
     const raw = typeof (err as { message?: unknown })?.message === 'string'
       ? (err as { message: string }).message.trim()
       : '';
@@ -623,6 +631,28 @@ export class NewApiAdapter extends BasePlatformAdapter {
     );
   }
 
+  private shouldPreferCheckinFailureMessage(
+    currentMessage: string | undefined,
+    nextMessage: string | null | undefined,
+  ): boolean {
+    const next = typeof nextMessage === 'string' ? nextMessage.trim() : '';
+    if (!next) return false;
+    if (!currentMessage) return true;
+
+    if (this.isHtmlJsonParseErrorMessage(currentMessage) && !this.isHtmlJsonParseErrorMessage(next)) {
+      return true;
+    }
+
+    const currentLooksLikeMissingEndpoint =
+      this.isMissingCheckinEndpointMessage(currentMessage)
+      || /^HTTP\s+404:/i.test(currentMessage);
+    if (currentLooksLikeMissingEndpoint && this.isCookieSessionFailureMessage(next)) {
+      return true;
+    }
+
+    return false;
+  }
+
   private async detectCookieSessionFailureMessage(
     baseUrl: string,
     accessToken: string,
@@ -688,6 +718,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const parsed = this.parseJsonSafe<T>(text);
       if (parsed) return { data: parsed, cookieHeader };
 
+      if (isAliyunEsaBrowserChallenge(text)) throw new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
       if (!this.isShieldChallenge(res.headers.get('content-type') || '', text)) {
         return { data: null, cookieHeader };
       }
@@ -720,7 +751,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     for (const cookie of this.buildCookieCandidates(token)) {
       try {
         const headers: Record<string, string> = { Cookie: cookie };
-        Object.assign(headers, this.userIdHeaders(platformUserId));
+        this.appendUserIdCompatibilityHeaders(headers, platformUserId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers });
         if (res?.success && res?.data) return res;
         if (typeof res?.message === 'string' && res.message.trim()) {
@@ -736,9 +767,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
     for (const cookie of this.buildCookieCandidates(token)) {
       for (const id of candidates) {
         try {
-          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
-            headers: { Cookie: cookie, ...this.userIdHeaders(id) },
-          });
+          const headers: Record<string, string> = { Cookie: cookie };
+          this.appendUserIdCompatibilityHeaders(headers, id);
+          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers });
           if (res?.success && res?.data) return id;
         } catch {}
       }
@@ -763,7 +794,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     for (const cookie of this.buildCookieCandidates(token)) {
       try {
         const headers: Record<string, string> = { Cookie: cookie };
-        Object.assign(headers, this.userIdHeaders(userId));
+        this.appendUserIdCompatibilityHeaders(headers, userId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/?p=0&size=100`, { headers });
         const normalized = this.normalizeTokenItems(this.parseTokenItems(res));
         if (normalized.length > 0) return normalized;
@@ -776,7 +807,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     for (const cookie of this.buildCookieCandidates(token)) {
       try {
         const headers: Record<string, string> = { Cookie: cookie };
-        Object.assign(headers, this.userIdHeaders(userId));
+        this.appendUserIdCompatibilityHeaders(headers, userId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/models`, { headers });
         if (Array.isArray(res?.data) && res.data.length > 0) return res.data.filter(Boolean);
         if (res?.data && typeof res.data === 'object') {
@@ -788,12 +819,18 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return [];
   }
 
-  private extractOpenAiModels(payload: any): string[] {
+  private extractOpenAiModels(payload: any, sourceScope: string): string[] {
     if (!Array.isArray(payload?.data)) return [];
+    const contextLengths = extractContextLengthsFromPayload(payload);
+    setModelContextLengths(contextLengths, sourceScope);
     return payload.data.map((m: any) => m?.id).filter(Boolean);
   }
 
-  private async getOpenAiModelsViaShieldCookie(baseUrl: string, token: string): Promise<string[]> {
+  private async getOpenAiModelsViaShieldCookie(
+    baseUrl: string,
+    token: string,
+    sourceScope: string,
+  ): Promise<string[]> {
     const modelsUrl = resolveModelDiscoveryUrl(baseUrl, '/v1/models');
     if (!modelsUrl) return [];
     for (const cookie of this.buildCookieCandidates(token)) {
@@ -804,19 +841,20 @@ export class NewApiAdapter extends BasePlatformAdapter {
             Cookie: cookie,
           },
         });
-        const models = this.extractOpenAiModels(data);
+        const models = this.extractOpenAiModels(data, sourceScope);
         if (models.length > 0) return models;
       } catch {}
     }
     return [];
   }
 
-  private async getOpenAiModels(baseUrl: string, token: string): Promise<string[]> {
+  private async getOpenAiModels(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
+    const sourceScope = contextSourceScope || buildEndpointModelContextLengthScope(baseUrl);
     const modelsUrl = resolveModelDiscoveryUrl(baseUrl, '/v1/models');
     if (!modelsUrl) return [];
     const shouldTryShieldCookie = this.platformName === 'anyrouter' || token.includes('=');
     if (shouldTryShieldCookie) {
-      const shieldModels = await this.getOpenAiModelsViaShieldCookie(baseUrl, token);
+      const shieldModels = await this.getOpenAiModelsViaShieldCookie(baseUrl, token, sourceScope);
       if (shieldModels.length > 0) return shieldModels;
     }
 
@@ -824,7 +862,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const res = await this.fetchJson<any>(modelsUrl, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      return this.extractOpenAiModels(res);
+      return this.extractOpenAiModels(res, sourceScope);
     } catch {
       return [];
     }
@@ -893,7 +931,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     baseUrl: string,
     username: string,
     password: string,
-  ): Promise<{ success: boolean; accessToken?: string; username?: string; message?: string }> {
+  ): Promise<LoginResult> {
     try {
       const { data: res, cookieHeader } = await this.fetchJsonRawWithCookie<any>(`${baseUrl}/api/user/login`, {
         method: 'POST',
@@ -907,11 +945,13 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
 
       const accessToken = this.extractLoginAccessToken(res);
+      const platformUserId = this.extractLoginUserId(res);
       if (res?.success && accessToken) {
         return {
           success: true,
           accessToken,
           username,
+          platformUserId,
         };
       }
       if (res?.success && this.hasUsableSessionCookie(cookieHeader)) {
@@ -919,6 +959,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
           success: true,
           accessToken: cookieHeader,
           username,
+          platformUserId,
         };
       }
 
@@ -1031,38 +1072,50 @@ export class NewApiAdapter extends BasePlatformAdapter {
   async checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult> {
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
     let firstFailureMessage: string | undefined;
-
-    try {
-      const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
-
-      const res = await this.fetchJson<any>(`${baseUrl}/api/user/checkin`, {
-        method: 'POST',
-        headers,
-      });
-      if (res?.success) {
-        return { success: true, message: res.message || 'checkin success', reward: res.data?.reward?.toString() };
+    const rememberFailure = (message?: string | null) => {
+      if (this.shouldPreferCheckinFailureMessage(firstFailureMessage, message)) {
+        firstFailureMessage = String(message).trim();
       }
-      const directMessage = this.extractResponseMessage(res);
-      if (directMessage) firstFailureMessage = directMessage;
-    } catch (err) {
-      const parsed = this.formatRequestErrorMessage(err);
-      if (parsed) firstFailureMessage = parsed;
+    };
+
+    const rawCredential = (accessToken || '').trim().startsWith('Bearer ')
+      ? (accessToken || '').trim().slice(7).trim()
+      : (accessToken || '').trim();
+    if (!this.isCookieHeaderCredential(rawCredential)) {
+      try {
+        const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
+
+        const res = await this.fetchJson<any>(`${baseUrl}/api/user/checkin`, {
+          method: 'POST',
+          headers,
+        });
+        if (res?.success) {
+          return { success: true, message: res.message || 'checkin success', reward: res.data?.reward?.toString() };
+        }
+        const directMessage = this.extractResponseMessage(res);
+        rememberFailure(directMessage);
+      } catch (err) {
+        const parsed = this.formatRequestErrorMessage(err);
+        rememberFailure(parsed);
+      }
     }
 
-    if (firstFailureMessage && !this.shouldFallbackToCookieCheckin(firstFailureMessage)) {
+    if (firstFailureMessage && firstFailureMessage !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE && !this.shouldFallbackToCookieCheckin(firstFailureMessage)) {
       return { success: false, message: firstFailureMessage };
     }
 
     const tryCookieCheckin = async (cookieUserId?: number | null): Promise<CheckinResult | null> => {
       for (const cookie of this.buildCookieCandidates(accessToken)) {
         try {
+          const headers: Record<string, string> = {
+            Cookie: cookie,
+            'X-Requested-With': 'XMLHttpRequest',
+          };
+          this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
           const signInRes = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/sign_in`, {
             method: 'POST',
             body: '{}',
-            headers: {
-              Cookie: cookie,
-              'X-Requested-With': 'XMLHttpRequest',
-            },
+            headers,
           });
           if (signInRes?.success) {
             return {
@@ -1072,15 +1125,15 @@ export class NewApiAdapter extends BasePlatformAdapter {
             };
           }
           const signInMessage = this.extractResponseMessage(signInRes);
-          if (!firstFailureMessage && signInMessage) firstFailureMessage = signInMessage;
+          rememberFailure(signInMessage);
         } catch (err) {
           const parsed = this.formatRequestErrorMessage(err);
-          if (!firstFailureMessage && parsed) firstFailureMessage = parsed;
+          rememberFailure(parsed);
         }
 
         try {
           const headers: Record<string, string> = { Cookie: cookie };
-          Object.assign(headers, this.userIdHeaders(cookieUserId));
+          this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
           const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/checkin`, {
             method: 'POST',
             headers,
@@ -1089,10 +1142,10 @@ export class NewApiAdapter extends BasePlatformAdapter {
             return { success: true, message: res.message || 'checkin success', reward: res.data?.reward?.toString() };
           }
           const cookieMessage = this.extractResponseMessage(res);
-          if (cookieMessage) firstFailureMessage = cookieMessage;
+          rememberFailure(cookieMessage);
         } catch (err) {
           const parsed = this.formatRequestErrorMessage(err);
-          if (parsed) firstFailureMessage = parsed;
+          rememberFailure(parsed);
         }
       }
 
@@ -1170,8 +1223,13 @@ export class NewApiAdapter extends BasePlatformAdapter {
     throw new Error(failureMessage || 'failed to fetch balance');
   }
 
-  async getModels(baseUrl: string, token: string, platformUserId?: number): Promise<string[]> {
-    const openAiModels = await this.getOpenAiModels(baseUrl, token);
+  async getModels(
+    baseUrl: string,
+    token: string,
+    platformUserId?: number,
+    contextSourceScope?: string,
+  ): Promise<string[]> {
+    const openAiModels = await this.getOpenAiModels(baseUrl, token, contextSourceScope);
     if (openAiModels.length > 0) return openAiModels;
 
     const userId = platformUserId || await this.discoverUserId(baseUrl, token);
@@ -1239,7 +1297,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     for (const cookie of this.buildCookieCandidates(accessToken)) {
       try {
         const headers: Record<string, string> = { Cookie: cookie };
-        Object.assign(headers, this.userIdHeaders(cookieUserId));
+        this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/`, {
           method: 'POST',
           headers,
@@ -1282,7 +1340,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     const cookieUserId = resolvedUserId || await this.probeUserIdByCookie(baseUrl, accessToken);
     for (const cookie of this.buildCookieCandidates(accessToken)) {
       const headers: Record<string, string> = { Cookie: cookie };
-      Object.assign(headers, this.userIdHeaders(cookieUserId));
+      this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
 
       try {
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self/groups`, { headers });
@@ -1350,7 +1408,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     const cookieUserId = resolvedUserId || await this.probeUserIdByCookie(baseUrl, accessToken);
     for (const cookie of this.buildCookieCandidates(accessToken)) {
       const headers: Record<string, string> = { Cookie: cookie };
-      Object.assign(headers, this.userIdHeaders(cookieUserId));
+      this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
 
       try {
         if (!tokenId) {

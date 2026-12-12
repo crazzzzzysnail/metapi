@@ -135,13 +135,15 @@ export function applyPriorityRailDrop<T extends PriorityRailChannelLike>(
   if (!activeChannel) return normalized;
 
   if (isPriorityRailNewTopLayerId(overId)) {
-    return denseNormalizePriorityRailChannels(
+    const dense = denseNormalizePriorityRailChannels(
       normalized.map((channel) => {
         const priority = Number.isFinite(channel.priority) ? channel.priority : 0;
         if (channel.id === activeId) return { ...channel, priority: 0 };
         return { ...channel, priority: priority + 1 };
       }),
     );
+    const active = dense.find((channel) => channel.id === activeId);
+    return active ? [...dense.filter((channel) => channel.id !== activeId), active] : dense;
   }
 
   if (isPriorityRailNewLayerId(overId)) {

@@ -1,6 +1,11 @@
 import { BasePlatformAdapter, CheckinResult, BalanceInfo } from './base.js';
 import { resolveModelDiscoveryUrl } from '../../proxy-core/orchestration/upstreamRequest.js';
 import { quotaToUsd } from '../billing/quotaScale.js';
+import {
+  buildEndpointModelContextLengthScope,
+  extractContextLengthsFromPayload,
+  setModelContextLengths,
+} from '../modelContextLengthCache.js';
 
 export class VeloeraAdapter extends BasePlatformAdapter {
   readonly platformName = 'veloera';
@@ -61,12 +66,21 @@ export class VeloeraAdapter extends BasePlatformAdapter {
     return { balance: quota, used, quota: quota + used, todayIncome, todayQuotaConsumption };
   }
 
-  async getModels(baseUrl: string, apiToken: string, _platformUserId?: number): Promise<string[]> {
+async getModels(
+    baseUrl: string,
+    apiToken: string,
+    _platformUserId?: number,
+    contextSourceScope?: string,
+  ): Promise<string[]> {
     const modelsUrl = resolveModelDiscoveryUrl(baseUrl, '/v1/models');
     if (!modelsUrl) return [];
     const res = await this.fetchJson<any>(modelsUrl, {
       headers: { Authorization: `Bearer ${apiToken}` },
     });
+    setModelContextLengths(
+      extractContextLengthsFromPayload(res),
+      contextSourceScope || buildEndpointModelContextLengthScope(baseUrl),
+    );
     return (res?.data || []).map((m: any) => m.id).filter(Boolean);
   }
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
 import SiteDistributionChart from './SiteDistributionChart.js';
+import { VChart } from '@visactor/react-vchart';
 
 vi.mock('@visactor/react-vchart', () => ({
   VChart: () => null,

@@ -17,7 +17,7 @@ const { apiMock, toastMock } = vi.hoisted(() => ({
     refreshAccountHealth: vi.fn(),
     checkModels: vi.fn(),
     getAccountModels: vi.fn(),
-    deleteAccountAvailableModel: vi.fn(),
+    removeAccountManualModels: vi.fn(),
   },
   toastMock: {
     success: vi.fn(),
@@ -81,7 +81,7 @@ describe('Accounts edit panel', () => {
     apiMock.updateSiteDisabledModels.mockResolvedValue({ success: true });
     apiMock.rebuildRoutes.mockResolvedValue({ success: true });
     apiMock.refreshAccountHealth.mockResolvedValue({ success: true });
-    apiMock.deleteAccountAvailableModel.mockResolvedValue({ success: true });
+    apiMock.removeAccountManualModels.mockResolvedValue({ success: true });
     apiMock.getAccountModels.mockResolvedValue({
       siteId: 1,
       siteName: 'Site A',
@@ -391,7 +391,7 @@ describe('Accounts edit panel', () => {
       });
       await flushMicrotasks();
 
-      expect(apiMock.deleteAccountAvailableModel).toHaveBeenCalledWith(1, 'gpt-manual');
+      expect(apiMock.removeAccountManualModels).toHaveBeenCalledWith(1, ['gpt-manual']);
       expect(apiMock.getAccountModels).toHaveBeenCalledTimes(2);
     } finally {
       root?.unmount();

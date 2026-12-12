@@ -2026,7 +2026,7 @@ export default function TokenRoutes() {
           <button className="btn btn-ghost" style={{ padding: '4px 12px', fontSize: 12 }} onClick={deselectAllRoutes}>{tr('取消全选')}</button>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
             <button
-              className="btn btn-warning"
+              className="btn btn-ghost"
               style={{ padding: '6px 16px', fontSize: 13 }}
               disabled={selectedRouteIds.size === 0 || batchUpdatingRoutes}
               onClick={() => handleBatchUpdateRoutes('disable')}

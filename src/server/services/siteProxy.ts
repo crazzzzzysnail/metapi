@@ -7,7 +7,7 @@ import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { SocksClient } from 'socks';
 import type { Dispatcher, RequestInit as UndiciRequestInit } from 'undici';
 import { Agent as UndiciAgent, ProxyAgent } from 'undici';
-import { mergeHeadersWithSiteCustomHeaders } from './siteCustomHeaders.js';
+import { mergeHeadersWithSiteCustomHeaders, type SiteCustomHeadersMergePriority } from './siteCustomHeaders.js';
 import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { stripTrailingSlashes } from './urlNormalization.js';
 import { resolveHolderProxyUrl } from './proxyResolution.js';
@@ -33,6 +33,15 @@ type SiteProxyRow = {
   proxyId: number | null;
   useSystemProxy: boolean;
   customHeaders: unknown;
+  customHeadersOverrideRequestHeaders: boolean;
+};
+type SiteProxyQueryRow = {
+  siteUrl: string;
+  proxyUrl: string | null;
+  proxyId: number | null;
+  useSystemProxy: boolean | null;
+  customHeaders: unknown;
+  customHeadersOverrideRequestHeaders: boolean | null;
 };
 
 export type SiteProxyConfigLike = {
@@ -40,6 +49,7 @@ export type SiteProxyConfigLike = {
   proxyId?: number | null;
   useSystemProxy?: boolean | null;
   customHeaders?: unknown;
+  customHeadersOverrideRequestHeaders?: boolean | null;
 };
 
 let siteProxyCache: {
@@ -113,9 +123,10 @@ async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxyRow[
           proxyId: schema.sites.proxyId,
           useSystemProxy: schema.sites.useSystemProxy,
           customHeaders: schema.sites.customHeaders,
+          customHeadersOverrideRequestHeaders: schema.sites.customHeadersOverrideRequestHeaders,
         })
         .from(schema.sites)
-        .all(),
+        .all() as Promise<SiteProxyQueryRow[]>,
       db.select({ value: schema.settings.value })
         .from(schema.settings)
         .where(eq(schema.settings.key, 'system_proxy_url'))
@@ -141,6 +152,7 @@ async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxyRow[
         proxyId: Number.isInteger(row.proxyId) && (row.proxyId as number) > 0 ? row.proxyId as number : null,
         useSystemProxy: !!row.useSystemProxy,
         customHeaders: row.customHeaders ?? null,
+        customHeadersOverrideRequestHeaders: !!row.customHeadersOverrideRequestHeaders,
       })),
       systemProxyUrl: parsedSystemProxyUrl,
     };
@@ -329,10 +341,11 @@ function findBestMatchingSiteRow(rows: SiteProxyRow[], normalizedRequestUrl: str
 async function resolveSiteRequestConfigByRequestUrl(requestUrl: string): Promise<{
   proxyUrl: string | null;
   customHeaders: unknown;
+  customHeadersOverrideRequestHeaders: boolean;
 }> {
   const normalizedRequestUrl = normalizeSiteUrl(requestUrl);
   if (!normalizedRequestUrl) {
-    return { proxyUrl: null, customHeaders: null };
+    return { proxyUrl: null, customHeaders: null, customHeadersOverrideRequestHeaders: false };
   }
 
   const rows = await getCachedSiteProxyRows();
@@ -349,7 +362,14 @@ async function resolveSiteRequestConfigByRequestUrl(requestUrl: string): Promise
   return {
     proxyUrl: proxyUrl || null,
     customHeaders: matchedRow?.customHeaders ?? null,
+    customHeadersOverrideRequestHeaders: !!matchedRow?.customHeadersOverrideRequestHeaders,
   };
+}
+
+function resolveSiteCustomHeadersMergePriority(
+  site: Pick<SiteProxyConfigLike, 'customHeadersOverrideRequestHeaders'> | null | undefined,
+): SiteCustomHeadersMergePriority {
+  return site?.customHeadersOverrideRequestHeaders ? 'site' : 'request';
 }
 
 export async function resolveSiteProxyUrlByRequestUrl(requestUrl: string): Promise<string | null> {
@@ -365,7 +385,9 @@ export async function withSiteProxyRequestInit(
   const nextOptions: UndiciRequestInit = {
     ...(options || {}),
   };
-  const mergedHeaders = mergeHeadersWithSiteCustomHeaders(resolved.customHeaders, options?.headers);
+  const mergedHeaders = mergeHeadersWithSiteCustomHeaders(resolved.customHeaders, options?.headers, {
+    priority: resolveSiteCustomHeadersMergePriority(resolved),
+  });
   if (mergedHeaders) {
     nextOptions.headers = mergedHeaders;
   }
@@ -422,7 +444,9 @@ export function withSiteRecordProxyRequestInit(
   const nextOptions: UndiciRequestInit = {
     ...(options || {}),
   };
-  const mergedHeaders = mergeHeadersWithSiteCustomHeaders(site?.customHeaders, options?.headers);
+  const mergedHeaders = mergeHeadersWithSiteCustomHeaders(site?.customHeaders, options?.headers, {
+    priority: resolveSiteCustomHeadersMergePriority(site),
+  });
   if (mergedHeaders) {
     nextOptions.headers = mergedHeaders;
   }
