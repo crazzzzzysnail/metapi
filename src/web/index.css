@@ -3335,22 +3335,23 @@ textarea {
   margin-top: 4px;
 }
 
-.oauth-drawer-backdrop {
+.modal-backdrop.oauth-drawer-backdrop {
   justify-content: flex-end;
   align-items: stretch;
   padding: 0;
 }
 
-.oauth-drawer-content {
+.modal-content.oauth-drawer-content {
   width: min(92vw, 560px);
   max-width: 560px;
   height: 100vh;
   max-height: 100vh;
+  margin: 0;
   border-radius: 0;
   animation: drawer-slide-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.oauth-drawer-content.is-closing {
+.modal-content.oauth-drawer-content.is-closing {
   animation: drawer-slide-out 0.22s cubic-bezier(0.4, 0, 1, 1) both;
 }
 
@@ -7129,4 +7130,94 @@ textarea {
   background: transparent;
   border: none;
   color: var(--color-text-muted);
+}
+
+/* ===== 共享展示角色 =====
+   上游页面统一使用这些类；样式随本地视觉基线维护。 */
+.surface-card {
+  padding: var(--surface-padding);
+  min-width: 0;
+}
+
+.card-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-card);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-text-primary);
+}
+
+.field-label {
+  display: block;
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.help-text {
+  font-size: var(--font-size-help);
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+.data-table th,
+.oauth-field-label {
+  color: var(--color-text-secondary);
+}
+
+.oauth-field-label {
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.notification-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-4);
+}
+
+.notification-card-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.notification-card-toggles {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.notification-card-toggles label {
+  white-space: nowrap;
+}
+
+.notification-card-heading > div:first-child {
+  flex-shrink: 0;
+}
+
+.notification-dropdown {
+  right: 0;
+  top: 100%;
+  width: 360px;
+  max-width: calc(100vw - 28px);
+}
+
+@media (max-width: 768px) {
+  :root {
+    --surface-padding: var(--space-5);
+  }
+
+  .notification-dropdown {
+    position: fixed;
+    top: var(--topbar-height);
+    right: 14px;
+  }
 }

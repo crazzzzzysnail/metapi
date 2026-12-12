@@ -31,4 +31,25 @@ describe('shared presentation contracts', () => {
   it('keeps product selects on the shared control', () => {
     expect(files.filter(({ path, source }) => path.endsWith('.tsx') && /<select\b/.test(source)).map(({ path }) => path)).toEqual([]);
   });
+
+  it('defines shared presentation role classes used by product code', () => {
+    const roles = new Set([
+      'surface-card',
+      'card-title',
+      'field-label',
+      'help-text',
+      'oauth-field-label',
+      'notification-card-header',
+      'notification-card-heading',
+      'notification-card-toggles',
+      'notification-dropdown',
+    ]);
+    const used = new Set(files
+      .filter(({ path }) => path.endsWith('.tsx'))
+      .flatMap(({ source }) => [...source.matchAll(/className=(?:"([^"]*)"|'([^']*)'|\{`([^`]*)`\})/g)]
+        .flatMap((match) => (match[1] || match[2] || match[3] || '').split(/[^\w-]+/))
+        .filter((token) => roles.has(token))));
+    const missing = [...used].filter((name) => !css.includes(`.${name}`));
+    expect(missing).toEqual([]);
+  });
 });

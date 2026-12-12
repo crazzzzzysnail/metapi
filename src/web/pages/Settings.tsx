@@ -1337,7 +1337,7 @@ export default function Settings() {
             </label>
             <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr 180px', gap: 12 }}>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>最小延迟</div>
+                <div className="field-label">最小延迟</div>
                 <input
                   type="number"
                   min={0}
@@ -1357,7 +1357,7 @@ export default function Settings() {
                 />
               </div>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>最大延迟</div>
+                <div className="field-label">最大延迟</div>
                 <input
                   type="number"
                   min={0}
@@ -1377,7 +1377,7 @@ export default function Settings() {
                 />
               </div>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>延迟单位</div>
+                <div className="field-label">延迟单位</div>
                 <ModernSelect
                   value={runtime.checkinDelayUnit}
                   onChange={(value) => setRuntime((prev) => ({
